@@ -482,8 +482,8 @@ materialsRouter.post('/:caseId/runs', (req, res) => {
   const user = req.user!;
   const files = listFiles.all(entry.row.id) as MaterialFileRow[];
   if (!files.length) return res.status(400).json({ error: '请先上传至少一份材料' });
-  const options = z.object({ term: z.string().trim().min(1).max(120).optional(), reviewHistory: z.boolean().default(true) })
-    .parse(req.body ?? {});
+  const options = z.object({ term: z.string().trim().min(1).max(120).optional(), reviewHistory: z.boolean().default(true),
+    recognizeAllImages: z.boolean().optional() }).parse(req.body ?? {});
   const scope = { ...entry.scope, term: options.term ?? entry.scope.term };
   if (!scope.term) return res.status(400).json({ error: '请先选择学期或填写复核时段' });
   if (!getCheckQuota(user.id).remaining) return res.status(429).json({ error: CHECK_QUOTA_ERROR });
@@ -494,6 +494,7 @@ materialsRouter.post('/:caseId/runs', (req, res) => {
     plan: plan ? { name: plan.name, text: plan.extracted_text } : null,
     verifications: JSON.parse(entry.row.verifications_json),
     history: scope.level === 'course' && options.reviewHistory ? courseHistory(user, scope) : undefined,
+    recognizeAllImages: options.recognizeAllImages,
   };
   const { lastInsertRowid } = db.transaction(() => {
     if (options.term !== undefined && options.term !== entry.scope.term) {

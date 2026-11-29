@@ -63,6 +63,8 @@ export function containsStudentDetails(text: string) {
 }
 export const canSendPageToAi = (page: MaterialPage) =>
   (!page.ocr || page.vision) && !page.warning && !!page.text.trim() && !containsStudentDetails(page.text);
+export const canSendMaterialPageToAi = (type: string, page: MaterialPage) =>
+  (safeForAi.has(type) || page.vision) && canSendPageToAi(page);
 const aiOutput = z.object({ items: z.array(z.unknown()) });
 const aiItem = z.object({
   code: z.string(), status: z.enum(['未发现问题', '需整改', '建议完善', '需核实']),
@@ -204,8 +206,8 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
       add(rule.code, '需核实', sources.map((f) => f.name).join('、'), '请对照原件核对签署、批阅痕迹或审批记录');
       continue;
     }
-    const eligible = sources.filter((f) => safeForAi.has(f.type)).flatMap((file) => file.pages.flatMap((page, i) => {
-      if (!canSendPageToAi(page)) return [];
+    const eligible = sources.flatMap((file) => file.pages.flatMap((page, i) => {
+      if (!canSendMaterialPageToAi(file.type, page)) return [];
       return [{ key: `${file.id}:${i}`, type: file.type, location: page.location, name: file.name, text: page.text.slice(0, 9000),
         truncated: page.text.length > 9000 }];
     }));

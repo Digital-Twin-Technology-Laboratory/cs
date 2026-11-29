@@ -694,7 +694,7 @@ function CaseDelete({ entry, disabled, link, size, onDeleted }: { entry: CaseRec
 
 function CaseDetail({ id }: { id: string }) {
   const url = `${base}/${id}`;
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const nav = useNavigate();
   const back = () => nav('/materials');
   const [entry, setEntry] = useState<Detail>();
@@ -771,6 +771,7 @@ function CaseDetail({ id }: { id: string }) {
   const { scope } = entry;
   const readonly = !entry.editable || active;
   const isCourse = scope.level === 'course';
+  const hasImages = entry.files.some((f) => /\.(?:png|jpe?g)$/i.test(f.name));
   const year = new Date().getFullYear();
   const termOptions = options([year, year - 1, year - 2].flatMap((start) =>
     [1, 2].map((semester) => `${start}-${start + 1} 第${semester}学期`)));
@@ -900,7 +901,7 @@ function CaseDetail({ id }: { id: string }) {
             <Tag style={{ marginInlineEnd: 0 }}>规则 {entry.version}</Tag>
           </div>
           <Alert type="info" showIcon message="可以先检查已上传的材料。应交未上传记为待补，不适用不记缺失。"
-            description="开始检查时，普通 JPG、PNG 会自动发送给当前 AI 接口识别文字。请先脱敏；成绩单和学生答卷仅在本地处理。" />
+            description="所有类别的 JPG、JPEG、PNG 都支持 AI 识图，单张限 5 MB。送检前请确认原图允许发送，并遮盖无需识别的个人信息。" />
           {entry.editable && <Space wrap style={{ margin: '14px 0' }}>
             <Select aria-label="材料类型" placeholder="选择材料类型" disabled={readonly} showSearch value={type} onChange={setType}
               style={{ minWidth: 260 }} options={options([...entry.expected, ...entry.optional])} />
@@ -997,11 +998,17 @@ function CaseDetail({ id }: { id: string }) {
           <CaseDelete entry={entry} size="small" disabled={active || pending} onDeleted={back} />
           <Tooltip title={startDisabledReason}>
             <Button size="small" type="primary" disabled={active || !entry.files.length || !term?.trim()} loading={pending}
-              onClick={() => perform(async () => {
-                const r = await api.post<{ id: number }>(`${url}/runs`, { term, reviewHistory });
-                setRunId(r.id);
-                setActiveTab('issues');
-              })}>
+              onClick={() => {
+                const start = () => perform(async () => {
+                  const r = await api.post<{ id: number }>(`${url}/runs`, { term, reviewHistory, recognizeAllImages: hasImages });
+                  setRunId(r.id);
+                  setActiveTab('issues');
+                });
+                if (hasImages) modal.confirm({ title: '确认发送图片进行 AI 识别？',
+                  content: '送检图片（包括成绩表和学生答卷）会发送到当前配置的 AI 接口。请确认图片允许发送，并已遮盖无需识别的个人信息。',
+                  okText: '确认并检查', cancelText: '取消', onOk: start });
+                else void start();
+              }}>
               {latest ? '重新检查' : '开始检查'}
             </Button>
           </Tooltip>

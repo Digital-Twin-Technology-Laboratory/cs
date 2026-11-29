@@ -85,6 +85,7 @@ test('course and college material checks preserve scope, quantified differences,
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'cs-material-tests-'));
   const modelRequests = [];
   const visionRequests = [];
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFMcAAAAASUVORK5CYII=', 'base64');
   const visionRow = '数据库系统的基本原理 | 2 | 2 | 4';
   const visionText = ['| 教学内容 | 理论学时 | 实践学时 | 合计 |', '| --- | ---: | ---: | ---: |', visionRow].join('\n');
   const gradeVision = {
@@ -121,7 +122,9 @@ test('course and college material checks preserve scope, quantified differences,
         res.end(JSON.stringify({ error: { message: payload.messages.at(-1).content[1].image_url.url } }));
         return;
       }
-      const text = payload.messages.at(-1).content[0].text.includes('成绩表') ? JSON.stringify(gradeVision) : visionText;
+      const prompt = payload.messages.at(-1).content[0].text;
+      const text = prompt.includes('实验成绩记录表') ? JSON.stringify({ weights: '', columns: ['学号', '实验'], rows: [['001234567', '92']] })
+        : prompt.includes('成绩表') ? JSON.stringify(gradeVision) : visionText;
       res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }], model: 'mock' }));
       return;
     }
@@ -416,7 +419,6 @@ test('course and college material checks preserve scope, quantified differences,
     const created = await admin(base, { ...scope, title: '图片识别测试' });
     assert.equal(created.status, 201);
     const endpoint = `${base}/${created.data.id}`;
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFMcAAAAASUVORK5CYII=', 'base64');
     const outlineId = await add(admin, endpoint, '课程教学大纲', png, '大纲截图.PNG');
     const gradeId = await add(admin, endpoint, '课程成绩单', png, '成绩单.png');
     const checked = await check(admin, endpoint);
@@ -477,6 +479,34 @@ test('course and college material checks preserve scope, quantified differences,
     assert.equal(pdfWarnings.length, 1);
     assert.match(pdfWarnings[0], /第 2 页.*没有可提取的文字/);
     assert.ok(modelRequests.some((r) => r.sources.some((s) => s.text.includes('Text layer example'))));
+  });
+
+  await t.test('confirmation enables image recognition for previously excluded materials', async () => {
+    rejectImage = false;
+    const { data: { user } } = await admin('/api/auth/me');
+    assert.equal((await admin(`/api/admin/users/${user.id}/check-quota`, { amount: 2 })).status, 200);
+    const created = await admin(base, { ...scope, title: '其他类别图片识别', teaching: 'mixed', assessments: ['written'], flags: ['separateLab'] });
+    assert.equal(created.status, 201);
+    const endpoint = `${base}/${created.data.id}`;
+    const dailyId = await add(admin, endpoint, '平时考核记录表', png, '平时考核.png');
+    const labId = await add(admin, endpoint, '实验成绩记录表（单独设置时）', png, '实验成绩.png');
+    const answerId = await add(admin, endpoint, '学生答卷', png, '答卷.png');
+    const docId = await add(admin, endpoint, '学生答卷', await word(['未脱敏答卷正文']));
+    const requestCount = visionRequests.length;
+    await check(admin, endpoint);
+    assert.equal(visionRequests.length, requestCount);
+
+    const checked = await check(admin, endpoint, { recognizeAllImages: true });
+    assert.equal(visionRequests.length, requestCount + 3);
+    assert.ok(checked.result.files.every((f) => f.warnings.length === 0));
+    for (const [id, column, score] of [[dailyId, '平时', '80'], [labId, '实验', '92']]) {
+      const { data } = await admin(`${endpoint}/files/${id}/grades`);
+      assert.equal(data.scanned, true);
+      assert.equal(data.rows[0].cells[column], score);
+    }
+    const sources = modelRequests.flatMap((r) => r.sources);
+    assert.ok(sources.some((s) => s.key === `${answerId}:0` && s.type === '学生答卷' && s.text === visionText));
+    assert.ok(!sources.some((s) => [dailyId, labId, docId].some((id) => s.key === `${id}:0`)));
   });
 
   await t.test('Anthropic sends an image as a base64 content block', async () => {

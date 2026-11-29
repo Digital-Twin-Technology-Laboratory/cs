@@ -4,7 +4,7 @@ import { aiReady, callAi } from './ai/provider.js';
 import { extractJson } from './ai/schema.js';
 import { materialTypes } from './materialChecklist.js';
 import type { HistoryIssue } from './materialHistory.js';
-import { canSendPageToAi, safeForAi, type MaterialInput } from './materialReview.js';
+import { canSendMaterialPageToAi, canSendPageToAi, type MaterialInput } from './materialReview.js';
 
 type Location = { fileId: number; file: string; position: string };
 export type HistoryReview = {
@@ -83,9 +83,9 @@ export async function reviewHistory(issues: HistoryIssue[], files: MaterialInput
     else if (aiReady(settings)) result.detail = '未配置可用的文字检查模型，请对照本次材料人工复查。';
     else if (!canSendPageToAi({ location: '', text: issue.text })) result.detail = '历史反馈可能含个人明细，请人工复查，不发送给模型。';
     else {
-      const sources = relevant.flatMap((f) => safeForAi.has(f.type) ? f.pages.flatMap((page, index) =>
-        canSendPageToAi(page) ? [{ key: `${f.id}:${index}`, type: f.type, file: f.name, fileId: f.id,
-          location: page.location, text: page.text }] : []) : []);
+      const sources = relevant.flatMap((f) => f.pages.flatMap((page, index) =>
+        canSendMaterialPageToAi(f.type, page) ? [{ key: `${f.id}:${index}`, type: f.type, file: f.name, fileId: f.id,
+          location: page.location, text: page.text }] : []));
       if (!sources.length) result.detail = '没有可自动核验的文字；请核对所列原件或补交清晰的电子材料。';
       else queue.push({ result, sources, complete: sources.length === relevant.reduce((n, f) => n + Math.max(1, f.pages.length), 0) });
     }
