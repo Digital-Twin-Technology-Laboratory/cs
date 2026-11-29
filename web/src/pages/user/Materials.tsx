@@ -130,6 +130,7 @@ type Result = {
     file: string;
     weights: Record<string, number>;
     stats: { column: string; count: number; rows: number; excluded: number; unreadable: number; mean: number | null; bands: number[] }[];
+    recordRecalc?: { checked: number; summary: string; differences: { location: string; detail: string }[] };
   }[];
 };
 
@@ -826,7 +827,8 @@ function CaseDetail({ id }: { id: string }) {
               <span>{t}</span>
               <Tag color="blue">{files.length} 份</Tag>
               {warningCount > 0 && <Tag color="warning">{warningCount} 条提醒</Tag>}
-              {stats.length > 0 && <Tag color="cyan">含成绩复算</Tag>}
+              {stats.some((s) => !s.recordRecalc || s.recordRecalc.checked > 0) && <Tag color="cyan">含成绩复算</Tag>}
+              {stats.length > 0 && stats.every((s) => s.recordRecalc?.checked === 0) && <Tag color="warning">未能复算</Tag>}
             </Space>,
             children: <Space direction="vertical" style={{ width: '100%' }}>
               {files.map((f) => <div key={f.id || f.name}>{f.id
@@ -836,7 +838,11 @@ function CaseDetail({ id }: { id: string }) {
               </div>)}
               {!!stats.length && <div className="muted small">复算仅用于核对，不修改正式成绩。</div>}
               {stats.map((s) => <div key={s.id} className="material-grade-stat-box">
-                <div style={{ marginBottom: 6 }}><strong>识别到的权重：</strong>{Object.entries(s.weights).map(([key, value]) => `${key} ${value}%`).join('、') || '待核实'}</div>
+                {s.recordRecalc ? <>
+                  <div style={{ marginBottom: 6 }}><strong>{s.file}</strong></div>
+                  <div style={{ marginBottom: 6 }}>{s.recordRecalc.summary}</div>
+                  {s.recordRecalc.differences.map(({ location, detail }) => <div key={location} className="small">{location}：{detail}</div>)}
+                </> : <div style={{ marginBottom: 6 }}><strong>识别到的权重：</strong>{Object.entries(s.weights).map(([key, value]) => `${key} ${value}%`).join('、') || '待核实'}</div>}
                 {s.stats.map((item) => <div key={item.column} className="small" style={{ lineHeight: 1.8 }}>
                   <strong>{item.column}：</strong>{item.count}/{item.rows} 行可计算，{item.excluded} 行特殊状态，{item.unreadable} 行待核；
                   均分 <strong>{item.mean?.toFixed(2) ?? '—'}</strong>；各分段人数（&lt;60／60–69／70–79／80–89／≥90）{item.bands.join('／')}

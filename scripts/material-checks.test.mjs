@@ -104,7 +104,7 @@ test('six grade images produce localized provisional differences and explicit co
     { column: '平时', matched: 2, compared: 2 }, { column: '实验', matched: 2, compared: 0 },
   ]);
   const { grade } = materialIssueReport(result);
-  assert.match(grade.summary, /6 份成绩材料，读取 11 行，匹配 4 对，实际跨表核对 2 对，复算总评 3 行；确认差异 0 处，疑似差异 2 处/);
+  assert.match(grade.summary, /6 份成绩材料，读取 11 行，匹配 4 对，实际跨表核对 2 对，复算总评 3 行、平时和实验汇总 0 行；确认差异 0 处，疑似差异 2 处/);
   const cross = grade.issues.find((issue) => issue.title === '疑似平时登分不一致');
   assert.match(cross.detail, /86 分，课程成绩单 80 分，差 6 分/);
   assert.match(cross.locations[0], /材料-1\.jpg.*第 2 行.*材料-3\.jpg.*第 2 行/);
@@ -162,9 +162,11 @@ test('course and college material checks preserve scope, quantified differences,
       }
       const prompt = payload.messages.at(-1).content[0].text;
       const grades = prompt.includes('实验成绩记录表') ? {
-        weights: '', section: '1班', columns: ['学号', '姓名', '实验一', '实验成绩'], rows: [['001234567', '隐私样例', '85', '92']],
+        weights: '', section: '1班', columns: ['学号', '姓名', '实验一', '实验二', '实验成绩'], rows: [['001234567', '隐私样例', '85', '94', '92']],
+        recordRule: { method: 'average', evidence: '实验一与实验二平均分，四舍五入到整数', terms: [{ column: 3 }, { column: 4 }], decimals: 0 },
       } : prompt.includes('平时考核记录表') ? {
-        weights: '', columns: ['考勤', '作业一', '作业二'], rows: [['0', '80', '—'], ['', '90', '88']],
+        weights: '', columns: ['考勤', '作业一', '作业二', '平时'], rows: [['0', '80', '—', '70'], ['', '90', '88', '70']],
+        recordRule: { method: 'weighted', evidence: '考勤 20%、作业一 80%', terms: [{ column: 1, percent: 20 }, { column: 2, percent: 80 }] },
       } : prompt.includes('成绩表') ? gradeVision : null;
       const text = grades ? JSON.stringify(grades) : visionText;
       res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }], model: 'mock' }));
@@ -543,12 +545,20 @@ test('course and college material checks preserve scope, quantified differences,
     const checked = await check(admin, endpoint, { recognizeAllImages: true });
     assert.equal(visionRequests.length, requestCount + 3);
     assert.deepEqual(checked.result.files.flatMap((f) => f.warnings), []);
-    for (const [id, cells] of [[dailyId, { 考勤: '0', 作业一: '80', 作业二: '—' }],
-      [labId, { 学号: '001234567', 实验一: '85', 实验: '92' }]]) {
+    for (const [id, cells] of [[dailyId, { 考勤: '0', 作业一: '80', 作业二: '—', 平时: '70' }],
+      [labId, { 学号: '001234567', 实验一: '85', 实验二: '94', 实验: '92' }]]) {
       const { data } = await admin(`${endpoint}/files/${id}/grades`);
       assert.equal(data.scanned, true);
       assert.deepEqual(data.rows[0].cells, cells);
     }
+    const dailyRecalc = checked.result.stats.find((s) => s.id === dailyId).recordRecalc;
+    assert.match(dailyRecalc.summary, /复算 1\/2 行.*1 行分项或汇总分空白/);
+    assert.match(dailyRecalc.differences[0].detail, /登记平时汇总 70 分，复算 64 分，差 6 分/);
+    const labRecalc = checked.result.stats.find((s) => s.id === labId).recordRecalc;
+    assert.match(labRecalc.differences[0].detail, /登记实验汇总 92 分，复算 90 分，差 2 分/);
+    const report = await admin(`${endpoint}/runs/${checked.id}/report.docx`);
+    const docXml = await (await JSZip.loadAsync(report.data)).file('word/document.xml').async('string');
+    assert.match(docXml, /平时和实验汇总 2 行.*疑似平时成绩复算差异.*材料/s);
     const sources = modelRequests.flatMap((r) => r.sources);
     assert.ok(sources.some((s) => s.key === `${answerId}:0` && s.type === '学生答卷' && s.text === visionText));
     assert.ok(!sources.some((s) => [dailyId, labId, docId].some((id) => s.key === `${id}:0`)));

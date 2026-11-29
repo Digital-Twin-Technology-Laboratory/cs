@@ -132,7 +132,7 @@ export function extractGradeRows(pages: MaterialPage[], edits: GradeEdit[] = [])
   return rows;
 }
 
-export function scoreStats(rows: GradeRow[], column: '总评' | '期末') {
+export function scoreStats(rows: GradeRow[], column: string) {
   const eligible = rows.filter((row) => !/缺考|旷考|缓考|作弊|违纪|免考/.test(
     [row.cells.状态, row.cells.考试状态, row.cells.备注, row.cells[column]].join(' ')));
   const scores = eligible.flatMap((row) => row.uncertain.includes(column) ? [] : gradeNumber(row.cells[column]) ?? []);

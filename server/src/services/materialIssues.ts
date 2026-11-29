@@ -28,7 +28,8 @@ export function materialIssueReport(result: MaterialResult) {
   const grade = audit && {
     summary: `收到 ${audit.files.length} 份成绩材料，读取 ${audit.files.reduce((sum, f) => sum + f.rows, 0)} 行，` +
       `匹配 ${audit.comparisons.reduce((sum, c) => sum + c.matched, 0)} 对，实际跨表核对 ${audit.comparisons.reduce((sum, c) => sum + c.compared, 0)} 对，` +
-      `复算总评 ${audit.recalculated} 行；确认差异 ${differences.filter(({ finding }) => finding.status === '需整改').length} 处，` +
+      `复算总评 ${audit.recalculated} 行${audit.recordRecalculated === undefined ? '' : `、平时和实验汇总 ${audit.recordRecalculated} 行`}；` +
+      `确认差异 ${differences.filter(({ finding }) => finding.status === '需整改').length} 处，` +
       `疑似差异 ${differences.filter(({ finding }) => finding.status === '需核实').length} 处。`,
     files: audit.files.map(({ id, name, type, rows, section }) => {
       const warnings = result.files.find((f) => f.id === id)?.warnings ?? [];

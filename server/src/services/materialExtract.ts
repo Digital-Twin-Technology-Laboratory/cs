@@ -10,7 +10,8 @@ import { EXCEL_EXTENSIONS, readXlsWorkbook } from './xlsWorkbook.js';
 
 export const MATERIAL_EXTENSIONS = ['.docx', ...EXCEL_EXTENSIONS, '.pptx', '.pdf', '.jpg', '.jpeg', '.png'];
 export type TextBox = { x: number; y: number; text: string; confidence: number };
-export type MaterialPage = { location: string; text: string; rows?: string[][]; boxes?: TextBox[]; ocr?: true; vision?: true; recordTable?: true; gradeSection?: string; warning?: string };
+export type RecordRule = { method: 'weighted' | 'sum' | 'average'; terms: { column: string; percent?: number }[]; evidence: string; decimals?: number };
+export type MaterialPage = { location: string; text: string; rows?: string[][]; boxes?: TextBox[]; ocr?: true; vision?: true; recordTable?: true; gradeSection?: string; recordRule?: RecordRule | null; warning?: string };
 
 export async function extractMaterial(file: string, name: string): Promise<MaterialPage[]> {
   const ext = path.extname(name).toLowerCase();

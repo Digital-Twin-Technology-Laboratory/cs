@@ -16,10 +16,12 @@ export type MaterialResult = {
   verdict: 'passed' | 'partial' | 'failed';
   rules: { code: string; title: string; materials: string[]; status: ReviewState; findings: Finding[] }[];
   files: { id: number; name: string; type: string; warnings: string[] }[];
-  stats: { id: number; file: string; weights: Record<string, number>; stats: ReturnType<typeof scoreStats>[] }[];
+  stats: { id: number; file: string; weights: Record<string, number>; stats: ReturnType<typeof scoreStats>[];
+    recordRecalc?: { checked: number; summary: string; differences: { location: string; detail: string }[] } }[];
   gradeAudit?: {
     files: { id: number; name: string; rows: number; section?: string; type: string }[];
     recalculated: number;
+    recordRecalculated?: number;
     comparisons: { column: string; matched: number; compared: number }[];
   };
   history?: HistoryReview[];
@@ -98,7 +100,7 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
     if (!notes.has(code)) notes.set(code, []);
     notes.get(code)!.push({ status, location, detail, ...wording });
   }
-  const stats = formal.map(({ file, rows, weights }) => ({ id: file.id, file: file.name, weights,
+  const stats: MaterialResult['stats'] = formal.map(({ file, rows, weights }) => ({ id: file.id, file: file.name, weights,
     stats: (['总评', '期末'] as const).map((key) => scoreStats(rows, key)) }));
 
   for (const { file, rows, weights } of formal) {
@@ -183,6 +185,44 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
         }
       }
     }
+  }
+
+  for (const { file, rows } of grades.filter(({ file }) => file.type !== '课程成绩单')) {
+    const column = file.type === '平时考核记录表' ? '平时' : '实验';
+    const rules = new Map(file.pages.map((page) => [page.location, page.recordRule]));
+    const evidence = new Set<string>();
+    const differences: { location: string; detail: string }[] = [];
+    let checked = 0, noRule = 0, noTotal = 0, unreadable = 0, exceptions = 0;
+    for (const row of rows) {
+      if (special(row)) { exceptions++; continue; }
+      if (!(column in row.cells)) { noTotal++; continue; }
+      const rule = rules.get(row.location);
+      if (!rule) { noRule++; continue; }
+      const registered = gradeNumber(row.cells[column]);
+      const values = rule.terms.map(({ column: key }) => row.uncertain.includes(key) ? undefined : gradeNumber(row.cells[key]));
+      if (registered === undefined || row.uncertain.includes(column) || values.some((score) => score === undefined)) { unreadable++; continue; }
+      const sum = values.reduce<number>((total, score, i) => total + (rule.method === 'weighted' ? score! * rule.terms[i].percent! / 100 : score!), 0);
+      const raw = rule.method === 'average' ? sum / values.length : sum;
+      const scale = rule.decimals === undefined ? 1 : 10 ** rule.decimals;
+      const computed = rule.decimals === undefined ? raw : Math.round(raw * scale + 1e-9) / scale;
+      checked++;
+      evidence.add(rule.evidence);
+      const delta = Math.abs(registered - computed);
+      if (delta < 0.00001) continue;
+      const location = `${row.location} · 第 ${row.line} 行／序号`;
+      const detail = `登记${column}汇总 ${registered} 分，复算 ${Number(computed.toFixed(6))} 分，差 ${Number(delta.toFixed(6))} 分。` +
+        `分项：${rule.terms.map(({ column: key, percent }, i) => `${key} ${values[i]}${percent === undefined ? '' : ` × ${percent}%`}`).join('、')}。` +
+        (rule.decimals === undefined ? '原表未明确四舍五入位数，按未取整值比较。' : '');
+      differences.push({ location, detail });
+      add('C032', '需核实', gradeLocations(file, row), detail, { grade: 'difference', headline: `疑似${column}成绩复算差异` });
+    }
+    const reasons = [!rows.length && '未读取到成绩行', noTotal && `${noTotal} 行未识别到${column}汇总栏`, noRule && `${noRule} 行没有明确可用的表内计分规则`,
+      unreadable && `${unreadable} 行分项或汇总分空白、不可读或不是可用分数`, exceptions && `${exceptions} 行为缺考等特殊状态`].filter(Boolean);
+    const summary = `复算 ${checked}/${rows.length} 行，疑似差异 ${differences.length} 处。` +
+      (reasons.length ? `未复算原因：${reasons.join('；')}。` : '') + (evidence.size ? `识别到的计分依据：${[...evidence].join('；')}。` : '');
+    stats.push({ id: file.id, file: file.name, weights: {}, stats: [scoreStats(rows, column)], recordRecalc: { checked, summary, differences } });
+    gradeAudit.recordRecalculated = (gradeAudit.recordRecalculated ?? 0) + checked;
+    add('C032', reasons.length ? '需核实' : '未发现问题', file.name, summary, { grade: 'coverage', headline: `${column}成绩复算范围` });
   }
 
   const groupById = (tables: typeof grades) => {

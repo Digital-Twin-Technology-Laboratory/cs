@@ -49,10 +49,18 @@ const recordImageOutput = z.object({
   section: z.string().trim().max(120).optional(),
   columns: z.array(z.string().trim().min(1).max(120)).min(1),
   rows: z.array(z.array(z.string().trim().max(120))).min(1),
+  recordRule: z.unknown().optional(),
 });
 const gradeImageOutput = recordImageOutput.extend({
   columns: z.array(z.enum(['序号', '学号', '平时', '期中', '实验', '期末', '总评', '考试状态'])).min(2),
 });
+const recordRuleOutput = z.object({
+  method: z.enum(['weighted', 'sum', 'average']), evidence: z.string().trim().min(1).max(300),
+  decimals: z.number().int().min(0).max(4).optional(),
+  terms: z.array(z.object({ column: z.number().int().positive(), percent: z.number().positive().max(100).optional() })).min(1),
+}).refine(({ method, terms }) => new Set(terms.map((t) => t.column)).size === terms.length &&
+  (method === 'weighted' ? terms.every((t) => t.percent !== undefined) &&
+    Math.abs(terms.reduce((sum, t) => sum + (t.percent ?? 0), 0) - 100) < 0.00001 : terms.every((t) => t.percent === undefined)));
 
 async function readImageWithAi(file: MaterialFileRow, localPages: MaterialPage[], settings: AiSettings, grade: boolean): Promise<MaterialPage> {
   const page = { location: '第 1 页（API 识图）', text: '' };
@@ -68,7 +76,9 @@ async function readImageWithAi(file: MaterialFileRow, localPages: MaterialPage[]
       ? `读取图片里的成绩表，材料类别为「${file.type}」。只输出 JSON 对象 {"section":"","weights":"","columns":[],"rows":[]}。` +
         'section 只转录原图明确写出的教学班，没有则留空。' +
         (record ? 'columns 按原表顺序保留序号、学号、考勤、作业、实验项目等实际列名，省略姓名和签名。没有学号或汇总成绩，也要转录可读分项。' +
-          `只有表头和上下文明示为最终汇总分的列才命名为“${file.type === '平时考核记录表' ? '平时' : '实验'}”；不得把单次记录或加权得分当汇总，不添加原图没有的列。`
+          `只有表头和上下文明示为最终汇总分的列才命名为“${file.type === '平时考核记录表' ? '平时' : '实验'}”；不得把单次记录或加权得分当汇总，不添加原图没有的列。` +
+          '另输出 recordRule：仅当原图明确说明本表分项如何得出汇总分时，才返回 {"method":"weighted|sum|average","evidence":"原图规则原文或表头","terms":[{"column":1,"percent":20}]}。' +
+          'column 是输出的 columns 中分项列的 1 起始位置，不是汇总列。weighted 填明确标出的百分数，不填满分；sum 或 average 不填 percent。仅在明确四舍五入时加 decimals（保留位数）。规则没有写全、扣分规则复杂或不能判定原分与加权分时，recordRule 必须为 null；不要自己算成绩。'
           : 'columns 按原表顺序，仅保留能明确对应的列：序号、学号、平时、期中、实验、期末、总评、考试状态（如缺考、缓考）；不要输出姓名。') +
         'rows 按原图顺序逐行转录，每行与 columns 对齐；不要跳过缺考或部分空白的行。单元格用字符串，保留学号前导零、数字 0、短横线和明确注明的缺考等状态。空白用空字符串，看不清用“看不清”，不要猜测或计算。' +
         'weights 仅转录明确用于计算课程最终总评的权重（例如“平时40%，期末60%”），不要填平时作业、考勤或实验项目的内部占比；未标出则留空。'
@@ -92,8 +102,14 @@ async function readImageWithAi(file: MaterialFileRow, localPages: MaterialPage[]
             return [{ header, index, key: ['序号', '学号', '考试状态', total].includes(key) ? key : header }];
           });
           const headers = fields.map(({ header, index, key }) => fields.filter((f) => f.key === key).length > 1 ? `${header}（第 ${index + 1} 列）` : key);
+          const rule = recordRuleOutput.safeParse(parsed.data.recordRule);
+          const terms = rule.success ? rule.data.terms.flatMap(({ column, percent }) => {
+            const key = headers[fields.findIndex(({ index }) => index === column - 1)];
+            return key && ![total, '总评', '学号', '序号', '考试状态'].includes(key) ? [{ column: key, percent }] : [];
+          }) : [];
+          const recordRule = rule.success && terms.length === rule.data.terms.length && headers.includes(total) ? { ...rule.data, terms } : null;
           const recognized: MaterialPage = { ...page, text: weights, rows: [headers, ...rows.map((row) => fields.map(({ index }) => row[index]))],
-            ocr: true, recordTable: true, gradeSection: section ?? '' };
+            ocr: true, recordTable: true, gradeSection: section ?? '', recordRule };
           if (extractGradeRows([recognized]).length) return recognized;
         } else if (new Set(columns).size === columns.length && columns.some((key) => ['平时', '期中', '实验', '期末', '总评'].includes(key))) {
           const recognized: MaterialPage = { ...page, text: weights, rows: [columns, ...rows], ocr: true, recordTable: true, gradeSection: section ?? '' };
@@ -125,9 +141,9 @@ export async function runMaterialCheck(id: number) {
     let pages = filePages(file);
     const grade = GRADE_TYPES.includes(file.type);
     const needsExtraction = !pages.length || pages.some((p) => p.warning);
-    // Old image extractions did not capture the class. Refresh them only before any manual correction.
+    // Refresh legacy reads without overwriting manual corrections.
     const refreshGrade = grade && snapshot.recognizeAllImages && !entry.edits.length && !entry.weights && !entry.weightsVerified &&
-      pages.some((p) => p.ocr && p.gradeSection === undefined);
+      pages.some((p) => p.ocr && (p.gradeSection === undefined || (file.type !== '课程成绩单' && p.recordRule === undefined)));
     if (useAi && /\.(?:png|jpe?g)$/i.test(file.file_name) && (!grade || needsExtraction || refreshGrade) &&
       (snapshot.recognizeAllImages || safeForAi.has(file.type) || file.type === '课程成绩单')) {
       const recognized = await readImageWithAi(file, pages, settings, grade);
