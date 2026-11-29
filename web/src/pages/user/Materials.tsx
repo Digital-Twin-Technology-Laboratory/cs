@@ -52,7 +52,7 @@ const levelTagColors: Record<keyof typeof levels, string> = {
   college: 'geekblue',
 };
 const statusNames = { queued: '排队中', running: '检查中', done: '已完成', failed: '检查失败' };
-const verdictNames = { passed: '通过', partial: '已检部分未发现问题（仍有待补／待核）', failed: '需整改' };
+const verdictNames = { passed: '通过', partial: '待补／待核', failed: '需整改' };
 const colors: Record<string, string> = { 未发现问题: 'green', 需整改: 'red', 建议完善: 'blue', 待补: 'gold', 需核实: 'orange', 不适用: 'default' };
 const choices = (items: Record<string, string>) => Object.entries(items).map(([value, label]) => ({ value, label }));
 const options = (items: string[]) => items.map((value) => ({ value, label: value }));
@@ -116,6 +116,7 @@ type IssueReport = {
   materials: { material: string; source?: string; sections: { label: string; issues: MaterialIssue[] }[] }[];
   missing: string[];
   toVerify: MaterialIssue[];
+  grade?: { summary: string; files: string[]; comparisons: string[]; issues: MaterialIssue[] };
 };
 type ResultFile = { id: number; name: string; type: string; warnings: string[] };
 type Result = {
@@ -177,7 +178,7 @@ function RunStatusTag({ run }: { run: Run | null | undefined }) {
   if (run.verdict === 'partial') {
     return (
       <Tooltip title={verdictNames.partial}>
-        <Tag color="gold" style={{ marginInlineEnd: 0 }}>部分通过（待补/待核）</Tag>
+        <Tag color="gold" style={{ marginInlineEnd: 0 }}>待补／待核</Tag>
       </Tooltip>
     );
   }
@@ -358,7 +359,7 @@ function CaseList() {
                 className={`material-stat-link is-warn${statusFilter === 'partial' ? ' is-active' : ''}`}
                 onClick={() => setStatusFilter((cur) => cur === 'partial' ? 'all' : 'partial')}
               >
-                部分通过 <strong>{summary.partial}</strong>
+                待补／待核 <strong>{summary.partial}</strong>
               </button>
             )}
             {summary.passed > 0 && (
@@ -412,7 +413,7 @@ function CaseList() {
           options={[
             { value: 'all', label: '全部状态' },
             { value: 'failed', label: '需整改' },
-            { value: 'partial', label: '部分通过' },
+            { value: 'partial', label: '待补／待核' },
             { value: 'passed', label: '通过' },
             { value: 'running', label: '检查中' },
             { value: 'error', label: '检查失败' },
@@ -964,7 +965,7 @@ function CaseDetail({ id }: { id: string }) {
           label: [
             `#${r.id}`,
             r.finished_at || r.created_at,
-            r.verdict ? (r.verdict === 'partial' ? '部分通过' : verdictNames[r.verdict]) : statusNames[r.status],
+            r.verdict ? verdictNames[r.verdict] : statusNames[r.status],
           ].filter(Boolean).join(' · '),
         }))}
       />
@@ -1045,7 +1046,7 @@ function CaseDetail({ id }: { id: string }) {
 }
 
 function IssueSummary({ result, onVerify }: { result: Result; onVerify?: (rule: Rule) => void }) {
-  const { materials, missing, toVerify } = result.issueReport;
+  const { materials, missing, toVerify, grade } = result.issueReport;
   const [activeId, setActiveId] = useState('');
   const [verifyOpen, setVerifyOpen] = useState<string[]>([]);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -1061,10 +1062,11 @@ function IssueSummary({ result, onVerify }: { result: Result; onVerify?: (rule: 
       label: m.material,
       count: m.sections.reduce((sum, s) => sum + s.issues.length, 0),
     }));
+    if (grade) items.unshift({ id: 'report-grade', label: '成绩核对结果', count: grade.issues.length });
     if (missing.length) items.push({ id: 'report-missing', label: '附 待补材料', count: missing.length });
     if (toVerify.length) items.push({ id: 'report-verify', label: '附 需核实事项', count: toVerify.length });
     return items;
-  }, [materials, missing.length, toVerify.length]);
+  }, [materials, missing.length, toVerify.length, grade]);
 
   useEffect(() => {
     setActiveId(navItems[0]?.id ?? '');
@@ -1113,7 +1115,15 @@ function IssueSummary({ result, onVerify }: { result: Result; onVerify?: (rule: 
   return (
     <div className="material-report-with-toc">
       <div className="report-paper material-report material-report-main">
-        {!materials.length && <p className="muted">本次未发现明确问题或建议修改项。</p>}
+        {grade && (
+          <section ref={(el) => { sectionRefs.current['report-grade'] = el; }} className="material-toc-target">
+            <h3 className="report-section">成绩核对结果</h3>
+            <p><strong>{grade.summary}</strong></p>
+            {[...grade.comparisons, ...grade.files].map((line) => <p key={line} className="report-meta muted">{line}</p>)}
+            {grade.issues.map((issue, i) => renderIssue(issue, i, '成绩核对结果'))}
+          </section>
+        )}
+        {!grade && !materials.length && result.verdict === 'passed' && <p className="muted">本次未发现明确问题或建议修改项。</p>}
         {materials.map(({ material, source, sections }, idx) => {
           const secId = `report-mat-${idx}`;
           return (

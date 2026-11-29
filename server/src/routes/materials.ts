@@ -37,7 +37,7 @@ export const materialsRouter = Router();
 materialsRouter.use(requireAuth);
 const id = z.coerce.number().int().positive();
 const code = z.string().regex(/^[CS]\d{3}$/);
-const results = { passed: '通过', partial: '已检部分未发现问题（仍有待补／待核）', failed: '需整改' };
+const results = { passed: '通过', partial: '检查未完成（有待补或待核事项）', failed: '需整改' };
 const extensions = new Set(MATERIAL_EXTENSIONS);
 const importChoices = z.string().transform((value, ctx): unknown => {
   try { return JSON.parse(value); }
@@ -551,7 +551,13 @@ materialsRouter.get('/:caseId/runs/:runId/report.docx', async (req, res) => {
     new Paragraph({ text: '教学材料问题汇总', heading: HeadingLevel.TITLE }),
     new Paragraph([scope.title, scope.term, scope.section, scope.major, scope.group].filter(Boolean).join(' · ')),
     new Paragraph(`常规检查：${results[r.verdict]} · 检查 #${run.id} · ${run.finished_at}`),
-    ...(!report.materials.length ? [new Paragraph('本次未发现明确问题或建议修改项。')] : []),
+    ...(report.grade ? [
+      new Paragraph({ text: '成绩核对结果', heading: HeadingLevel.HEADING_1 }),
+      new Paragraph(report.grade.summary),
+      ...report.grade.comparisons.map((line) => new Paragraph(line)),
+      ...report.grade.files.map((line) => new Paragraph(line)),
+      ...issueParagraphs(report.grade.issues),
+    ] : !report.materials.length && r.verdict === 'passed' ? [new Paragraph('本次未发现明确问题或建议修改项。')] : []),
     ...report.materials.flatMap(({ material, source, sections }) => [
       new Paragraph({ text: material, heading: HeadingLevel.HEADING_1 }),
       ...(source ? [new Paragraph({ text: source, keepNext: true })] : []),

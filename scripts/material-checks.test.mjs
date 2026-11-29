@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Document, Packer, Paragraph, Table, TableCell, TableRow } from 'docx';
@@ -12,6 +13,7 @@ import JSZip from 'jszip';
 import XLSX from 'xlsx';
 import { callAnthropic } from '../server/src/services/ai/anthropic.ts';
 import { materialIssueReport } from '../server/src/services/materialIssues.ts';
+import { reviewMaterials } from '../server/src/services/materialReview.ts';
 
 const scope = { level: 'course', title: '程序设计', term: '2026-2027 第1学期', section: '1班',
   major: '计算机科学与技术', teaching: 'theory', assessments: ['other'], flags: [], rounding: 'integer' };
@@ -81,6 +83,42 @@ test('material report puts confirmed issues before suggestions within each mater
   assert.deepEqual(review[1].locations, ['大纲.docx · 封面']);
 });
 
+test('six grade images produce localized provisional differences and explicit coverage', async () => {
+  const formal = '课程成绩单', daily = '平时考核记录表', lab = '实验成绩记录表（单独设置时）';
+  const image = (id, type, section, headers, rows) => ({ id, name: `材料-${id}.jpg`, type, edits: [], pages: [{
+    location: '第 1 页（API 识图）', text: type === formal ? '平时40%，期末60%' : '', gradeSection: section,
+    ocr: true, recordTable: true, rows: [headers, ...rows],
+  }] });
+  const columns = ['学号', '平时', '期末', '总评'];
+  const input = [
+    image(1, formal, '1班', columns, [['10001', '80', '90', '86'], ['10002', '0', '60', '38']]),
+    image(2, formal, '1班', columns, [['10003', '85', '90', '88'], ['10004', '80', '看不清', '82']]),
+    image(3, daily, '1班', ['学号', '平时'], [['10001', '86'], ['10002', '0'], ['10004', '80']]),
+    image(4, daily, '2班', ['学号', '平时'], [['10003', '20'], ['10004', '80']]),
+    image(5, lab, '1班', ['学号', '实验'], [['10001', '92']]),
+    image(6, lab, '1班', ['学号', '实验'], [['10002', '88']]),
+  ];
+  const result = await reviewMaterials({ ...scope, teaching: 'mixed', flags: ['separateLab'] }, input);
+  assert.equal(result.verdict, 'partial');
+  assert.deepEqual(result.gradeAudit.comparisons, [
+    { column: '平时', matched: 2, compared: 2 }, { column: '实验', matched: 2, compared: 0 },
+  ]);
+  const { grade } = materialIssueReport(result);
+  assert.match(grade.summary, /6 份成绩材料，读取 11 行，匹配 4 对，实际跨表核对 2 对，复算总评 3 行；确认差异 0 处，疑似差异 2 处/);
+  const cross = grade.issues.find((issue) => issue.title === '疑似平时登分不一致');
+  assert.match(cross.detail, /86 分，课程成绩单 80 分，差 6 分/);
+  assert.match(cross.locations[0], /材料-1\.jpg.*第 2 行.*材料-3\.jpg.*第 2 行/);
+  assert.match(grade.issues.find((issue) => issue.title === '疑似总评复算差异').detail, /登记总评 38 分，复算 36 分，差 2 分/);
+  assert.match(grade.issues.find((issue) => issue.title === '平时跨表核对范围').detail, /重复出现 1 个学号.*班级不同 1 对/);
+  assert.match(grade.issues.find((issue) => issue.title === '实验跨表核对范围').detail, /实际核对 0 对.*未识别到独立实验栏/);
+  assert.doesNotMatch(JSON.stringify(grade), /1000[1-4]/);
+
+  const withoutRounding = await reviewMaterials({ ...scope, rounding: 'unknown' }, input);
+  assert.equal(withoutRounding.gradeAudit.recalculated, 0);
+  assert.match(materialIssueReport(withoutRounding).grade.issues.find((issue) => issue.title === '总评复算未完成').detail, /档案未设置总评取整规则/);
+  assert.deepEqual(withoutRounding.gradeAudit.comparisons, result.gradeAudit.comparisons);
+});
+
 test('course and college material checks preserve scope, quantified differences, reports and quota', { timeout: 45000 }, async (t) => {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'cs-material-tests-'));
   const modelRequests = [];
@@ -124,7 +162,7 @@ test('course and college material checks preserve scope, quantified differences,
       }
       const prompt = payload.messages.at(-1).content[0].text;
       const grades = prompt.includes('实验成绩记录表') ? {
-        weights: '', columns: ['学号', '姓名', '实验一', '实验成绩'], rows: [['001234567', '隐私样例', '85', '92']],
+        weights: '', section: '1班', columns: ['学号', '姓名', '实验一', '实验成绩'], rows: [['001234567', '隐私样例', '85', '92']],
       } : prompt.includes('平时考核记录表') ? {
         weights: '', columns: ['考勤', '作业一', '作业二'], rows: [['0', '80', '—'], ['', '90', '88']],
       } : prompt.includes('成绩表') ? gradeVision : null;
@@ -277,6 +315,8 @@ test('course and college material checks preserve scope, quantified differences,
   const oldReport = await teacher(`${course}/runs/${first.id}/report.docx`);
   const oldXml = await (await JSZip.loadAsync(oldReport.data)).file('word/document.xml').async('string');
   assert.doesNotMatch(oldXml, /已编辑/);
+  assert.match(oldXml, /成绩核对结果.*实际跨表核对 0 对.*复算总评 2 行.*附 待补材料/s);
+  assert.doesNotMatch(oldXml, /已检部分未发现问题|本次未发现明确问题/);
   const docx = await teacher(`${course}/runs/${second.id}/report.docx`);
   const xml = await (await JSZip.loadAsync(docx.data)).file('word/document.xml').async('string');
   assert.match(xml, /教学材料问题汇总/);
@@ -488,7 +528,7 @@ test('course and college material checks preserve scope, quantified differences,
   await t.test('confirmation enables image recognition for previously excluded materials', async () => {
     rejectImage = false;
     const { data: { user } } = await admin('/api/auth/me');
-    assert.equal((await admin(`/api/admin/users/${user.id}/check-quota`, { amount: 2 })).status, 200);
+    assert.equal((await admin(`/api/admin/users/${user.id}/check-quota`, { amount: 3 })).status, 200);
     const created = await admin(base, { ...scope, title: '其他类别图片识别', teaching: 'mixed', assessments: ['written'], flags: ['separateLab'] });
     assert.equal(created.status, 201);
     const endpoint = `${base}/${created.data.id}`;
@@ -512,6 +552,18 @@ test('course and college material checks preserve scope, quantified differences,
     const sources = modelRequests.flatMap((r) => r.sources);
     assert.ok(sources.some((s) => s.key === `${answerId}:0` && s.type === '学生答卷' && s.text === visionText));
     assert.ok(!sources.some((s) => [dailyId, labId, docId].some((id) => s.key === `${id}:0`)));
+
+    const dailyUrl = `${endpoint}/files/${dailyId}/grades`;
+    const { data: { rows: [{ location, line }] } } = await admin(dailyUrl);
+    assert.equal((await admin(dailyUrl, { edits: [{ location, line, column: '作业一', value: '81' }] }, 'PUT')).status, 200);
+    const db = new DatabaseSync(path.join(dataDir, 'app.db'));
+    try {
+      db.prepare("UPDATE material_files SET pages_json = json_remove(pages_json, '$[0].gradeSection') WHERE id IN (?, ?)").run(dailyId, labId);
+    } finally { db.close(); }
+    const reread = await check(admin, endpoint, { recognizeAllImages: true });
+    assert.equal(visionRequests.length, requestCount + 5); // Lab image and answer only; keep the corrected daily record.
+    assert.equal(reread.result.gradeAudit.files.find((f) => f.id === labId).section, '1班');
+    assert.equal((await admin(dailyUrl)).data.rows[0].cells.作业一, '81');
   });
 
   await t.test('Anthropic sends an image as a base64 content block', async () => {

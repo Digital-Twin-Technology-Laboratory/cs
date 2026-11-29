@@ -11,12 +11,17 @@ export type MaterialInput = {
   id: number; name: string; type: string; pages: MaterialPage[]; edits: GradeEdit[]; weights?: Weights; weightsVerified?: boolean;
 };
 export type ReviewState = '未发现问题' | '需整改' | '建议完善' | '待补' | '需核实' | '不适用';
-export type Finding = { status: ReviewState; location: string; detail: string; headline?: string; action?: string };
+export type Finding = { status: ReviewState; location: string; detail: string; headline?: string; action?: string; grade?: 'coverage' | 'difference' };
 export type MaterialResult = {
   verdict: 'passed' | 'partial' | 'failed';
   rules: { code: string; title: string; materials: string[]; status: ReviewState; findings: Finding[] }[];
   files: { id: number; name: string; type: string; warnings: string[] }[];
   stats: { id: number; file: string; weights: Record<string, number>; stats: ReturnType<typeof scoreStats>[] }[];
+  gradeAudit?: {
+    files: { id: number; name: string; rows: number; section?: string; type: string }[];
+    recalculated: number;
+    comparisons: { column: string; matched: number; compared: number }[];
+  };
   history?: HistoryReview[];
 };
 
@@ -80,10 +85,16 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
     p.warning || (!p.text.trim() && !p.rows?.length) ? [`${p.location}: ${p.warning || '未提取到内容'}`] : []) }));
   const grades = input.filter((f) => GRADE_TYPES.includes(f.type)).map((f) => ({
     file: f, rows: extractGradeRows(f.pages, f.edits), weights: f.weights ?? materialWeights(f.pages),
+    section: f.pages.find((p) => p.gradeSection)?.gradeSection,
   }));
   const formal = grades.filter(({ file }) => file.type === '课程成绩单');
+  const onlyGrades = grades.length > 0 && input.every((f) => f.id === 0 || GRADE_TYPES.includes(f.type));
+  const gradeAudit: NonNullable<MaterialResult['gradeAudit']> = {
+    files: grades.map(({ file, rows, section }) => ({ id: file.id, name: file.name, rows: rows.length, section, type: file.type })),
+    recalculated: 0, comparisons: [],
+  };
   const notes = new Map<string, Finding[]>();
-  function add(code: string, status: ReviewState, location: string, detail: string, wording?: Pick<Finding, 'headline' | 'action'>) {
+  function add(code: string, status: ReviewState, location: string, detail: string, wording?: Pick<Finding, 'headline' | 'action' | 'grade'>) {
     if (!notes.has(code)) notes.set(code, []);
     notes.get(code)!.push({ status, location, detail, ...wording });
   }
@@ -95,27 +106,31 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
     const weightData = Object.entries(weights).filter(([, value]) => value > 0);
     const total = Object.values(weights).reduce((a, b) => a + b, 0);
     const ocrWeights = file.pages.some((p) => p.ocr) && !file.weightsVerified;
-    const covered = weightData.length && !rows.some((r) => ['平时', '期中', '实验', '期末'].some((key) =>
-      gradeNumber(r.cells[key]) !== undefined && !(key in weights)));
+    const unweighted = ['平时', '期中', '实验', '期末'].filter((key) => !(key in weights) &&
+      rows.some((r) => gradeNumber(r.cells[key]) !== undefined));
+    const weightText = Object.entries(weights).map(([key, n]) => `${key} ${n}%`).join('、');
+    const weightBlocker = !weightData.length ? '未识别到课程总评权重' : unweighted.length ? `未识别到${unweighted.join('、')}的课程总评权重`
+      : Math.abs(total - 100) > 0.00001 ? `课程总评权重合计 ${total}%（应为 100%）` : '';
     if (scope.teaching === 'theory' && (weights.实验 ?? 0) > 0) add('C023', '需核实', at,
       '档案选择了纯理论，但成绩单列有实验／实践权重；请核对课程类型及权重含义');
-    if (!covered) add('C023', '需核实', at, '未能确认全部总评考核项目与权重');
-    else if (Math.abs(total - 100) > 0.00001) add('C023', ocrWeights ? '需核实' : '需整改', at,
-      `识别到的总评权重 ${Object.entries(weights).map(([key, n]) => `${key} ${n}%`).join('、')}，合计 ${total}%（要求 100%）`);
-    else if (ocrWeights) add('C023', '需核实', at, '请对照原图确认识别到的成绩比例');
-    else add('C023', '未发现问题', at, '成绩单已识别的总评权重合计 100%');
-    if (!rows.length) add('C032', '需核实', at, '未能定位成绩表的学生行和成绩列');
-    if (scope.rounding === 'unknown' || !covered || Math.abs(total - 100) > 0.00001) {
-      add('C032', '需核实', at, '未确定总评权重或取整规则，无法验证逐行总评');
+    if (weightBlocker) add('C023', !weightData.length || unweighted.length || ocrWeights ? '需核实' : '需整改', at,
+      `${weightText ? `读到 ${weightText}；` : ''}${weightBlocker}。`, { grade: 'coverage', headline: '课程总评权重' });
+    else if (ocrWeights) add('C023', '需核实', at, `读到 ${weightText}，合计 100%；图片识别的权重尚未确认。`,
+      { grade: 'coverage', headline: '课程总评权重' });
+    else add('C023', '未发现问题', at, `采用 ${weightText}，合计 100%。`, { grade: 'coverage', headline: '课程总评权重' });
+    const blockers = [!rows.length && '未识别出学生成绩行', weightBlocker && '课程总评权重不完整或无效',
+      scope.rounding === 'unknown' && '档案未设置总评取整规则'].filter(Boolean);
+    if (blockers.length) {
+      add('C032', '需核实', at, `未复算：${blockers.join('；')}。`, { grade: 'coverage', headline: '总评复算未完成' });
     } else {
-      let checked = 0, missing = 0;
+      let checked = 0, incomplete = 0, exceptions = 0;
       for (const row of rows) {
-        if (special(row)) { missing++; continue; }
+        if (special(row)) { exceptions++; continue; }
         const expected = gradeNumber(row.cells.总评);
         const keys = weightData.map(([key]) => key);
         const terms = weightData.map(([key, weight]) => [gradeNumber(row.cells[key]), weight] as const);
         if (expected === undefined || terms.some(([grade]) => grade === undefined) ||
-          [...keys, '总评'].some((key) => row.uncertain.includes(key))) { missing++; continue; }
+          [...keys, '总评'].some((key) => row.uncertain.includes(key))) { incomplete++; continue; }
         const sum = terms.reduce((n, [grade, weight]) => n + grade! * weight / 100, 0);
         const computed = scope.rounding === 'exact' ? sum
           : scope.rounding === 'integer' ? Math.round(sum + 1e-9) : Math.round(sum * 10 + 1e-9) / 10;
@@ -123,19 +138,23 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
         if (Math.abs(expected - computed) > 0.00001) {
           const status = !ocrWeights && [...keys, '总评'].every((key) => confirmed(file, row, key)) ? '需整改' : '需核实';
           add('C032', status, gradeLocations(file, row),
-            `登记总评 ${expected}，按所选取整方式复算为 ${Number(computed.toFixed(6))}。${status === '需核实' ? '请核对原图涉及的数值及权重。' : ''}`);
+            `登记总评 ${expected} 分，复算 ${Number(computed.toFixed(6))} 分，差 ${Number(Math.abs(expected - computed).toFixed(6))} 分。` +
+            `分项：${keys.map((key) => `${key} ${row.cells[key]} × ${weights[key]}%`).join('、')}。`,
+            { grade: 'difference', headline: status === '需核实' ? '疑似总评复算差异' : '总评复算不一致' });
         }
       }
-      if (checked) add('C032', '未发现问题', at, `执行了 ${checked} 行总评复算，差异另列`);
-      if (missing) add('C032', '需核实', at, `${missing} 行存在未确认为数值的分项、总评或特殊考试状态`);
+      gradeAudit.recalculated += checked;
+      if (checked) add('C032', '未发现问题', at, `已复算 ${checked}/${rows.length} 行，差异另列。`,
+        { grade: 'coverage', headline: '总评复算' });
+      if (incomplete || exceptions) add('C032', '需核实', at, `未复算 ${incomplete + exceptions} 行：${incomplete} 行缺可读分项或总评，${exceptions} 行为缺考等特殊状态。`,
+        { grade: 'coverage', headline: '总评复算范围' });
     }
     for (const other of input.filter((f) => f.type === '课程教学大纲' || f.type === '平时考核记录表')) {
-      const otherWeights = other.weights ?? materialWeights(other.pages);
+      const weightPages = other.type === '课程教学大纲' ? other.pages : other.pages.filter((p) =>
+        p.ocr || /课程总评|课程总成绩/.test(p.text));
+      const otherWeights = other.weights ?? materialWeights(weightPages);
       const sum = Object.values(otherWeights).reduce((a, b) => a + b, 0);
-      if (!covered || Math.abs(total - 100) > 0.00001 || Math.abs(sum - 100) > 0.00001) {
-        add('C023', '需核实', `${other.name} ↔ ${at}`, '至少一份材料无法确认完整的同层总评权重');
-        continue;
-      }
+      if (weightBlocker || Math.abs(sum - 100) > 0.00001) continue;
       for (const key of new Set([...Object.keys(weights), ...Object.keys(otherWeights)])) {
         if ((weights[key] ?? 0) === (otherWeights[key] ?? 0)) continue;
         const status = ocrWeights || (other.pages.some((p) => p.ocr) && !other.weightsVerified) ? '需核实' : '需整改';
@@ -144,33 +163,6 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
         add('C023', status, location, detail);
         if (key === '实验') add('C025', status, location, detail);
       }
-    }
-    const grouped = (source: GradeRow[], sourceFile: MaterialInput) => {
-      const values = new Map<string, GradeRow[]>();
-      for (const row of source) {
-        const id = confirmed(sourceFile, row, '学号') && studentId(row.cells.学号);
-        if (id) values.set(id, [...(values.get(id) ?? []), row]);
-      }
-      return values;
-    };
-    const byId = grouped(rows, file);
-    for (const other of grades.filter((g) => g.file.type !== file.type)) {
-      const column = other.file.type === '平时考核记录表' ? '平时' : '实验';
-      const index = grouped(other.rows, other.file);
-      let compared = 0;
-      for (const [id, same] of byId) {
-        const matches = index.get(id);
-        if (same.length !== 1 || matches?.length !== 1) continue;
-        const [left, right] = [same[0], matches[0]];
-        const value = gradeNumber(left.cells[column]), actual = gradeNumber(right.cells[column]);
-        if (value === undefined || actual === undefined || special(left) || special(right)) continue;
-        compared++;
-        if (value !== actual) add('C032', confirmed(file, left, column) && confirmed(other.file, right, column)
-          && confirmed(file, left, '学号') && confirmed(other.file, right, '学号') ? '需整改' : '需核实',
-        `${gradeLocations(file, left)} ↔ ${gradeLocations(other.file, right)}`, `${column}成绩分别为 ${value} 与 ${actual}`);
-      }
-      if (compared < rows.length || compared < other.rows.length || !compared) add('C032', '需核实',
-        `${at} ↔ ${other.file.name}`, `按唯一可辨学号比对 ${compared} 行；请核对被遮挡、重复、未匹配或无法辨认的数据`);
     }
     const totalStats = scoreStats(rows, '总评');
     const finalStats = scoreStats(rows, '期末');
@@ -193,6 +185,63 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
     }
   }
 
+  const groupById = (tables: typeof grades) => {
+    const byId = new Map<string, { file: MaterialInput; row: GradeRow; section?: string }[]>();
+    let unreadable = 0;
+    for (const { file, rows, section } of tables) for (const row of rows) {
+      const id = !row.uncertain.includes('学号') && studentId(row.cells.学号);
+      if (id) byId.set(id, [...(byId.get(id) ?? []), { file, row, section }]);
+      else unreadable++;
+    }
+    return { byId, unreadable };
+  };
+  const formalGroup = groupById(formal);
+  if (grades.length && !formal.length) add('C032', '需核实', '', '未提供课程成绩单，不能复算总评或核对分项登分。',
+    { grade: 'coverage', headline: '缺少课程成绩单' });
+  if (formal.length && formal.length === grades.length) add('C032', '需核实', '', '未提供平时或实验成绩记录表；仅核对成绩单内数据，未做跨表比对。',
+    { grade: 'coverage', headline: '未做跨表核对' });
+  for (const type of GRADE_TYPES.slice(1)) {
+    const column = type === '平时考核记录表' ? '平时' : '实验';
+    const other = grades.filter(({ file }) => file.type === type);
+    if (!formal.length || !other.length) continue;
+    const recordGroup = groupById(other);
+    const comparison = { column, matched: 0, compared: 0 };
+    gradeAudit.comparisons.push(comparison);
+    let duplicate = 0, unmatched = 0, otherClass = 0, incomplete = 0, exceptions = 0;
+    for (const id of new Set([...formalGroup.byId.keys(), ...recordGroup.byId.keys()])) {
+      const left = formalGroup.byId.get(id) ?? [];
+      const right = recordGroup.byId.get(id) ?? [];
+      if (left.length > 1 || right.length > 1) { duplicate++; continue; }
+      if (!left.length || !right.length) { unmatched++; continue; }
+      const [a] = left, [b] = right;
+      if (a.section && b.section && a.section.normalize('NFKC').replace(/\s/g, '') !== b.section.normalize('NFKC').replace(/\s/g, '')) {
+        otherClass++; continue;
+      }
+      comparison.matched++;
+      if (special(a.row) || special(b.row)) { exceptions++; continue; }
+      const registered = gradeNumber(a.row.cells[column]), recorded = gradeNumber(b.row.cells[column]);
+      if (registered === undefined || recorded === undefined || a.row.uncertain.includes(column) || b.row.uncertain.includes(column)) {
+        incomplete++; continue;
+      }
+      comparison.compared++;
+      if (registered === recorded) continue;
+      const verified = [a, b].every(({ file, row }) => confirmed(file, row, '学号') && confirmed(file, row, column));
+      add('C032', verified ? '需整改' : '需核实', `${gradeLocations(a.file, a.row)} ↔ ${gradeLocations(b.file, b.row)}`,
+        `${column}记录表 ${recorded} 分，课程成绩单 ${registered} 分，差 ${Number(Math.abs(recorded - registered).toFixed(6))} 分。`,
+        { grade: 'difference', headline: `${verified ? '' : '疑似'}${column}登分不一致` });
+    }
+    const reasons = [formalGroup.unreadable + recordGroup.unreadable > 0 && `学号缺失或不可读 ${formalGroup.unreadable + recordGroup.unreadable} 行`,
+      duplicate > 0 && `同类材料中重复出现 ${duplicate} 个学号，可能是重复页或重复登记`, unmatched > 0 && `只在一侧出现 ${unmatched} 个学号`,
+      otherClass > 0 && `两张原图注明的班级不同 ${otherClass} 对`, exceptions > 0 && `特殊考试状态 ${exceptions} 对`,
+      incomplete > 0 && `缺少可比的${column}汇总分 ${incomplete} 对`].filter(Boolean);
+    if (!comparison.compared || reasons.length) {
+      if (!formal.some(({ rows }) => rows.some((row) => column in row.cells))) reasons.push(`课程成绩单未识别到独立${column}栏，不将分项强行当作课程登分`);
+      if (!other.some(({ rows }) => rows.length)) reasons.push(`未识别到${column}记录表中的成绩行`);
+      add('C032', '需核实', '', `按唯一学号匹配 ${comparison.matched} 对，实际核对 ${comparison.compared} 对。${reasons.join('；') || '没有可比学生行'}。`,
+        { grade: 'coverage', headline: `${column}跨表核对范围` });
+    } else if (!notes.get('C032')?.length) add('C032', '未发现问题', '', '已完成所提供的成绩记录比对，差异另列。');
+  }
+
   const aiItems = [];
   for (const { rule, applies, materials } of results) {
     if (!applies) continue;
@@ -202,6 +251,8 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
     for (const f of files.filter((f) => materials.includes(f.type))) {
       for (const warning of f.warnings) add(rule.code, '需核实', f.name, warning);
     }
+    if (rule.code === 'C032' && grades.length) continue;
+    if (onlyGrades && ((rule.code === 'C023' && formal.length) || !sources.some((f) => f.id !== 0))) continue;
     if (human.has(rule.code)) {
       add(rule.code, '需核实', sources.map((f) => f.name).join('、'), '请对照原件核对签署、批阅痕迹或审批记录');
       continue;
@@ -304,5 +355,5 @@ export async function reviewMaterials(scope: MaterialScope, input: MaterialInput
     const findings = notes.get(rule.code) ?? [{ status: '需核实' as const, location: '', detail: '暂无可用核查依据' }];
     return { code: rule.code, title: rule.title, materials, status: issueOrder.find((status) => findings.some((n) => n.status === status))!, findings };
   });
-  return { verdict: materialVerdict(rules), rules, files, stats };
+  return { verdict: materialVerdict(rules), rules, files, stats, ...(grades.length ? { gradeAudit } : {}) };
 }

@@ -22,6 +22,25 @@ function compactLocations(location: string): string[] {
 
 export function materialIssueReport(result: MaterialResult) {
   const uploaded = new Set(result.files.map((file) => file.type));
+  const audit = result.gradeAudit;
+  const gradeFindings = audit ? result.rules.flatMap((rule) => rule.findings.flatMap((finding) => finding.grade ? [{ rule, finding }] : [])) : [];
+  const differences = gradeFindings.filter(({ finding }) => finding.grade === 'difference');
+  const grade = audit && {
+    summary: `收到 ${audit.files.length} 份成绩材料，读取 ${audit.files.reduce((sum, f) => sum + f.rows, 0)} 行，` +
+      `匹配 ${audit.comparisons.reduce((sum, c) => sum + c.matched, 0)} 对，实际跨表核对 ${audit.comparisons.reduce((sum, c) => sum + c.compared, 0)} 对，` +
+      `复算总评 ${audit.recalculated} 行；确认差异 ${differences.filter(({ finding }) => finding.status === '需整改').length} 处，` +
+      `疑似差异 ${differences.filter(({ finding }) => finding.status === '需核实').length} 处。`,
+    files: audit.files.map(({ id, name, type, rows, section }) => {
+      const warnings = result.files.find((f) => f.id === id)?.warnings ?? [];
+      return `${type} · ${name}（附件 #${id}）${section ? ` · 原图班级：${section}` : ''} · 读取 ${rows} 行` +
+        (warnings.length ? ` · ${warnings.join('；')}` : '');
+    }),
+    comparisons: audit.comparisons.map(({ column, matched, compared }) => `${column}：匹配 ${matched} 对，实际核对 ${compared} 对`),
+    issues: [...differences, ...gradeFindings.filter(({ finding }) => finding.grade === 'coverage')].map(({ rule, finding }) => ({
+      title: finding.headline ?? rule.title, detail: finding.detail, locations: compactLocations(finding.location),
+      checks: [{ code: rule.code, title: rule.title }], materials: [] as string[],
+    })),
+  };
   const [confirmed, suggestions, missing, toVerify] = (['需整改', '建议完善', '待补', '需核实'] as const).map((status) => {
     const issues = new Map<string, Issue>();
     function record(detail: string, locations: string[], rule?: MaterialResult['rules'][number],
@@ -47,7 +66,7 @@ export function materialIssueReport(result: MaterialResult) {
       }
       // Signing and other manual checks on entirely missing material can wait until it is submitted.
       if (status === '需核实' && missing && !rule.materials.some((type) => uploaded.has(type))) continue;
-      for (const finding of rule.findings.filter((f) => f.status === status)) {
+      for (const finding of rule.findings.filter((f) => f.status === status && (!audit || !f.grade))) {
         record(finding.detail.trim(), compactLocations(finding.location), rule, finding);
       }
     }
@@ -81,5 +100,5 @@ export function materialIssueReport(result: MaterialResult) {
       }) }));
     return { material, source, sections };
   });
-  return { materials, missing: missing.map((issue) => issue.title), toVerify };
+  return { materials, missing: missing.map((issue) => issue.title), toVerify, ...(grade ? { grade } : {}) };
 }
