@@ -123,8 +123,12 @@ test('course and college material checks preserve scope, quantified differences,
         return;
       }
       const prompt = payload.messages.at(-1).content[0].text;
-      const text = prompt.includes('实验成绩记录表') ? JSON.stringify({ weights: '', columns: ['学号', '实验'], rows: [['001234567', '92']] })
-        : prompt.includes('成绩表') ? JSON.stringify(gradeVision) : visionText;
+      const grades = prompt.includes('实验成绩记录表') ? {
+        weights: '', columns: ['学号', '姓名', '实验一', '实验成绩'], rows: [['001234567', '隐私样例', '85', '92']],
+      } : prompt.includes('平时考核记录表') ? {
+        weights: '', columns: ['考勤', '作业一', '作业二'], rows: [['0', '80', '—'], ['', '90', '88']],
+      } : prompt.includes('成绩表') ? gradeVision : null;
+      const text = grades ? JSON.stringify(grades) : visionText;
       res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }], model: 'mock' }));
       return;
     }
@@ -498,11 +502,12 @@ test('course and college material checks preserve scope, quantified differences,
 
     const checked = await check(admin, endpoint, { recognizeAllImages: true });
     assert.equal(visionRequests.length, requestCount + 3);
-    assert.ok(checked.result.files.every((f) => f.warnings.length === 0));
-    for (const [id, column, score] of [[dailyId, '平时', '80'], [labId, '实验', '92']]) {
+    assert.deepEqual(checked.result.files.flatMap((f) => f.warnings), []);
+    for (const [id, cells] of [[dailyId, { 考勤: '0', 作业一: '80', 作业二: '—' }],
+      [labId, { 学号: '001234567', 实验一: '85', 实验: '92' }]]) {
       const { data } = await admin(`${endpoint}/files/${id}/grades`);
       assert.equal(data.scanned, true);
-      assert.equal(data.rows[0].cells[column], score);
+      assert.deepEqual(data.rows[0].cells, cells);
     }
     const sources = modelRequests.flatMap((r) => r.sources);
     assert.ok(sources.some((s) => s.key === `${answerId}:0` && s.type === '学生答卷' && s.text === visionText));

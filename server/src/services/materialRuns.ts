@@ -5,7 +5,7 @@ import type { PublicUser } from '../auth.js';
 import { getSettings, type AiSettings } from '../settings.js';
 import { absPath } from './upload.js';
 import { extractMaterial, type MaterialPage } from './materialExtract.js';
-import { extractGradeRows, GRADE_TYPES, type GradeEdit, type Weights } from './materialGrades.js';
+import { extractGradeRows, gradeHeader, GRADE_TYPES, type GradeEdit, type Weights } from './materialGrades.js';
 import { materialVersion, planMaterial, type MaterialScope } from './materialChecklist.js';
 import { canSendPageToAi, containsStudentDetails, materialVerdict, reviewMaterials, safeForAi, type MaterialInput, type MaterialResult } from './materialReview.js';
 import { AiImageRequestError, aiReady, callAi } from './ai/provider.js';
@@ -44,11 +44,14 @@ export function filePages(file: MaterialFileRow) {
   return file.pages_json ? JSON.parse(file.pages_json) as MaterialPage[] : [];
 }
 
-const gradeImageOutput = z.object({
+const recordImageOutput = z.object({
   weights: z.string().trim().max(120),
-  columns: z.array(z.enum(['序号', '学号', '平时', '期中', '实验', '期末', '总评', '考试状态'])).min(2),
+  columns: z.array(z.string().trim().min(1).max(120)).min(1),
   rows: z.array(z.array(z.string().trim().max(120))).min(1),
-}).refine(({ columns, rows }) => new Set(columns).size === columns.length && rows.every((row) => row.length === columns.length));
+});
+const gradeImageOutput = recordImageOutput.extend({
+  columns: z.array(z.enum(['序号', '学号', '平时', '期中', '实验', '期末', '总评', '考试状态'])).min(2),
+});
 
 async function readImageWithAi(file: MaterialFileRow, localPages: MaterialPage[], settings: AiSettings, grade: boolean): Promise<MaterialPage> {
   const page = { location: '第 1 页（API 识图）', text: '' };
@@ -58,10 +61,12 @@ async function readImageWithAi(file: MaterialFileRow, localPages: MaterialPage[]
   const mediaType = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'image/png'
     : bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg' : null;
   if (!mediaType) return { ...page, warning: '图片不是有效的 JPG 或 PNG，请核对文件格式' };
+  const record = grade && file.type !== '课程成绩单';
   try {
     const result = await callAi(grade
       ? `读取图片里的成绩表，材料类别为「${file.type}」。只输出 JSON 对象 {"weights":"","columns":[],"rows":[]}。` +
-        'columns 按原表顺序，仅保留能明确对应的列：序号、学号、平时、期中、实验、期末、总评、考试状态（如缺考、缓考）；不要输出姓名。' +
+        (record ? 'columns 按原表顺序保留序号、学号、考勤、作业、实验项目、汇总成绩等实际列名，省略姓名、签名等不需要的个人信息列。没有学号或汇总成绩，也要转录可读分项；不添加原图没有的列。'
+          : 'columns 按原表顺序，仅保留能明确对应的列：序号、学号、平时、期中、实验、期末、总评、考试状态（如缺考、缓考）；不要输出姓名。') +
         'rows 每行与 columns 对齐，单元格用字符串，保留学号前导零、数字 0 和短横线；空白或看不清填空字符串，不猜测或计算。' +
         'weights 只转录原图明确标出的总评权重，格式如“平时40%，期末60%”，未标出则留空。'
       : '逐行转录图片中能辨认的文字，按原阅读顺序保留换行；表格各列用 | 分隔。看不清则略过，只输出原文，不要总结或补写。', {
@@ -73,11 +78,23 @@ async function readImageWithAi(file: MaterialFileRow, localPages: MaterialPage[]
     const text = result.text.trim();
     if (!text) return { ...page, warning: 'AI 未识别到可读文字，请核对原图' };
     if (grade) {
-      const parsed = gradeImageOutput.safeParse(extractJson(text));
-      if (parsed.success) {
+      const parsed = (record ? recordImageOutput : gradeImageOutput).safeParse(extractJson(text));
+      if (parsed.success && parsed.data.rows.every((row) => row.length === parsed.data.columns.length)) {
         const { weights, columns, rows } = parsed.data;
-        const recognized: MaterialPage = { ...page, text: weights, rows: [columns, ...rows], ocr: true };
-        if (extractGradeRows([recognized]).length === rows.length) return recognized;
+        if (record) {
+          const total = file.type === '平时考核记录表' ? '平时' : '实验';
+          const fields = columns.flatMap((header, index) => {
+            if (/姓名|签名|身份证|手机号|联系电话/.test(header.normalize('NFKC').replace(/\s+/g, ''))) return [];
+            const key = gradeHeader(header);
+            return [{ header, index, key: ['序号', '学号', '考试状态', total].includes(key) ? key : header }];
+          });
+          const headers = fields.map(({ header, index, key }) => fields.filter((f) => f.key === key).length > 1 ? `${header}（第 ${index + 1} 列）` : key);
+          const recognized: MaterialPage = { ...page, text: weights, rows: [headers, ...rows.map((row) => fields.map(({ index }) => row[index]))], ocr: true, recordTable: true };
+          if (extractGradeRows([recognized]).length) return recognized;
+        } else if (new Set(columns).size === columns.length) {
+          const recognized: MaterialPage = { ...page, text: weights, rows: [columns, ...rows], ocr: true };
+          if (extractGradeRows([recognized]).length === rows.length) return recognized;
+        }
       }
       return { ...page, warning: 'AI 未识别出可对齐的成绩表，请核对原图' };
     }

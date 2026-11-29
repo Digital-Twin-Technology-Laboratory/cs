@@ -100,6 +100,14 @@ export function extractGradeRows(pages: MaterialPage[], edits: GradeEdit[] = [])
   for (const page of pages) {
     if (page.boxes) rows.push(...boxedRows(page));
     if (!page.rows) continue;
+    if (page.recordTable) {
+      const [headers, ...records] = page.rows;
+      for (const [i, cells] of records.entries()) {
+        if (cells.some(Boolean)) rows.push({ location: page.location, line: i + 2, ocr: true, uncertain: [],
+          cells: Object.fromEntries(headers.map((key, j) => [key, cells[j]])) });
+      }
+      continue;
+    }
     let headers: string[] = [];
     for (const [i, cells] of page.rows.entries()) {
       const possible = cells.map(gradeHeader);
