@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Collapse, Empty, Form, Input, Pagination, Spin, Tabs, Tag, Typography } from 'antd';
 import { Link } from 'react-router-dom';
 import { api, qs } from '../../api';
+import HistoryCheckFeedback from '../../components/HistoryCheckFeedback';
 import { HistoryImportPanel } from '../../components/HistoryImportModal';
 import { NatureTag } from '../../components/StatusTag';
 
 const url = '/api/materials/history';
 export type HistoryCourse = { name: string; code: string; major: string; key: string };
 type Teacher = { name: string; staffNo: string };
-type Feedback = { teachers: Teacher[]; text: string; term: string; context: string; source: string; position: string; nature: string };
+type Feedback = { teachers: Teacher[]; text: string; term: string; context: string; source: string; position: string; nature: string; checkItem?: string };
 export type HistoryIssue = Feedback & { id: string; course: Omit<HistoryCourse, 'key'>; uploader: string; date: string; submissionId?: number;
   outlineDetail?: { title: string; problem: string; advice: string; evidence: string } };
 type HistoryKind = 'history' | 'outline';
@@ -110,10 +111,12 @@ function HistoryGroupContent({ group, kind }: { group: HistoryGroup; kind: Histo
               !sharedTeachers && teachersLabel(row) ? `${row.teachers.length > 1 ? '共同授课' : '任课教师'}：${teachersLabel(row)}` : '',
             ].filter(Boolean).join(' · ')}</span>
           </div>
-          <Typography.Paragraph className="material-history-reading"
-            ellipsis={{ rows: 2, expandable: 'collapsible', symbol: (expanded) => expanded ? '收起原文' : '查看反馈全文' }}>
-            {row.text}
-          </Typography.Paragraph>
+          {row.checkItem ? <HistoryCheckFeedback checkItem={row.checkItem} text={row.text} /> : (
+            <Typography.Paragraph className="material-history-reading"
+              ellipsis={{ rows: 2, expandable: 'collapsible', symbol: (expanded) => expanded ? '收起原文' : '查看反馈全文' }}>
+              {row.text}
+            </Typography.Paragraph>
+          )}
           <details>
             <summary>来源与原表位置</summary>
             <div className="material-history-meta muted small">

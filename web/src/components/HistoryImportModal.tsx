@@ -15,6 +15,7 @@ import {
 import { InboxOutlined, LinkOutlined, UploadOutlined } from '@ant-design/icons';
 import { useState } from 'react';
 import { api } from '../api';
+import HistoryCheckFeedback from './HistoryCheckFeedback';
 
 type HistoryCourse = { name: string; code: string; major: string; key: string };
 type TeacherMatch = { name: string; staffNo: string; matchedUserId: number | null; status: 'matched' | 'ambiguous' | 'unmatched' };
@@ -303,7 +304,9 @@ export function HistoryImportPanel({
                       {r.term && <span className="muted"> · {r.term}</span>}
                       {r.context && <span className="muted"> · {r.context}</span>}
                     </div>
-                    <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.6 }}>{r.text}</div>
+                    {r.checkItem
+                      ? <HistoryCheckFeedback checkItem={r.checkItem} text={r.text} />
+                      : <div className="prose" style={{ overflowWrap: 'anywhere' }}>{r.text}</div>}
                     {r.reviewer && <div className="muted small" style={{ marginTop: 2 }}>检查人：{r.reviewer}</div>}
                   </div>
                 ),

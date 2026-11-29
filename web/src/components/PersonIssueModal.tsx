@@ -23,6 +23,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, download } from '../api';
+import HistoryCheckFeedback, { explainHistoryCheck } from './HistoryCheckFeedback';
 import { NatureTag, SubmissionTag } from './StatusTag';
 
 interface TeacherRef {
@@ -266,9 +267,14 @@ function formatPlainText(dossier: PersonIssueDossier): string {
           for (const section of record.sections) {
             lines.push(`  【${section.material}】`);
             for (const { item, number } of section.issues) {
+              if (item.checkItem) {
+                const { value, explanation } = explainHistoryCheck(item.checkItem, item.text);
+                lines.push(`    ${number}. 检查项：${item.checkItem}`, `       原表填写：${value}`);
+                if (explanation) lines.push(`       解读：${explanation}`);
+                continue;
+              }
               const body = item.points.length > 1 ? item.points.map((p, pi) => `(${pi + 1}) ${p}`).join('；') : item.points[0] || item.text;
-              const criterion = item.checkItem && item.checkItem !== body ? `${item.checkItem}：` : '';
-              lines.push(`    ${number}. ${criterion}${body}`);
+              lines.push(`    ${number}. ${body}`);
             }
           }
         }
@@ -818,10 +824,9 @@ export default function PersonIssueModal({
                                   <ol className="dossier-issue-list">
                                     {section.issues.map(({ item, number }) => (
                                       <li key={item.id} value={number} className="dossier-history-row">
-                                        {item.checkItem && item.checkItem !== (item.points[0] || item.text) && (
-                                          <div className="dossier-row-title">{item.checkItem}</div>
-                                        )}
-                                        {item.points.length > 1 ? (
+                                        {item.checkItem ? (
+                                          <HistoryCheckFeedback checkItem={item.checkItem} text={item.text} />
+                                        ) : item.points.length > 1 ? (
                                           <ol className="dossier-numbered-points">
                                             {item.points.map((pt, pi) => <li key={pi}>{pt}</li>)}
                                           </ol>
