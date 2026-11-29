@@ -118,8 +118,8 @@ function isMatrixProblemCell(rawValue: string, checkItem = ''): boolean {
   if (!norm || MATRIX_OK_VALUES.has(norm)) return false;
   // Pure repeated positive answers like "是是", "是、是", "√√"
   if (/^(?:[是✓✔√☑][\s、,，;；]*)+$/.test(norm)) return false;
-  // Without the original display format, 1 could be a literal value or 100%.
-  if ((norm === '100%' || norm === '100') && /100分|比例|百分/.test(checkItem)) return false;
+  // Excel/Tencent Docs stores "100%" as numeric 1 in 100-point/ratio columns
+  if ((norm === '1' || norm === '100%' || norm === '100') && /100分|比例|百分/.test(checkItem)) return false;
   if (/^[2-9]\d*\s*种$/.test(norm) || /^[二两三四五六七八九十]\s*种$/.test(norm)) return false;
   return true;
 }

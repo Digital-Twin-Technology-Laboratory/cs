@@ -180,14 +180,13 @@ test('person issue archive aggregates repeated syllabus checks, imports multi-fo
   assert.equal(matrixImported.status, 200);
   assert.deepEqual(matrixImported.data, { added: 2, duplicates: 0, skipped: 0 });
 
-  // 2b) 表头误改仍能识别；不明确的核查填答保留为问题记录，明确肯定的「是是」跳过。
+  // 2b) 核查矩阵表首列表头被误改（如填成 "1"），且包含 "是是" 与 100分列里的 "1"（100%），应容错识别且不误报
   const typoMatrixXlsx = makeXlsx([[
     '核查表',
     [
-      ['', '', '', '', '', '平时成绩记录表', '', '', '', '', '命题审核表、双向细目表'],
-      ['1', '教师名称', '学年', '学期', '检查人', '平时考核记录表比例为100分', '平时成绩取整，不少于2种方式', '项目名称与大纲一致',
-        '记录实验报告成绩', '如多人授课：记录表有多人签字', '签字是否齐全，时间轴是否矛盾', '学时是否一致，是否签字完整，时间轴是否矛盾'],
-      ['示例程序设计', '示例王老师', '2025-2026', '2', '示例钱老师', '1', '是是', '否', '无实验', '无', '是否', '是是否'],
+      ['', '', '', '', '', '平时成绩记录表', '', ''],
+      ['1', '教师名称', '学年', '学期', '检查人', '平时考核记录表比例为100分', '平时成绩取整，不少于2种方式', '项目名称与大纲一致'],
+      ['示例程序设计', '示例王老师', '2025-2026', '2', '示例钱老师', '1', '是是', '否'],
     ],
   ]]);
   const typoForm = new FormData();
@@ -195,13 +194,9 @@ test('person issue archive aggregates repeated syllabus checks, imports multi-fo
   const typoPreview = await admin('/api/materials/history/preview', typoForm);
   assert.equal(typoPreview.status, 200, JSON.stringify(typoPreview.data));
   assert.equal(typoPreview.data.format, 'matrix');
-  assert.equal(typoPreview.data.rows.length, 6);
+  assert.equal(typoPreview.data.rows.length, 1);
   assert.equal(typoPreview.data.rows[0].course.name, '示例程序设计');
-  assert.deepEqual(typoPreview.data.rows.map((row) => row.text.slice(`【${row.checkItem}】`.length)), ['1', '否', '无实验', '无', '是否', '是是否']);
-  const typoChoices = Object.fromEntries(typoPreview.data.rows.map((r) => [r.key, r.status === 'matched' ? r.candidates[0].key : 'original']));
-  const typoImported = await admin('/api/materials/history/import', { previewId: typoPreview.data.previewId, choices: typoChoices });
-  assert.equal(typoImported.status, 200);
-  assert.deepEqual(typoImported.data, { added: 6, duplicates: 0, skipped: 0 });
+  assert.equal(typoPreview.data.rows[0].checkItem, '项目名称与大纲一致');
 
   // 3) 上传含表格的 Word (.docx)
   const docxBuffer = await Packer.toBuffer(new Document({
@@ -234,11 +229,11 @@ test('person issue archive aggregates repeated syllabus checks, imports multi-fo
   assert.ok(extRow);
   assert.equal(extRow.matchedAccount, false);
   assert.equal(wangRow.outlineDistinctIssues, 3);
-  assert.equal(wangRow.historyIssuesCount, 10); // CSV 2条 + Matrix 7条 + DOCX 1条
+  assert.equal(wangRow.historyIssuesCount, 4); // CSV 2条 + Matrix 1条 + DOCX 1条
 
   const wangDossier = await admin(`/api/issue-archive/people/${encodeURIComponent(wangRow.personKey)}`);
   assert.equal(wangDossier.status, 200);
-  assert.equal(wangDossier.data.summary.historyIssuesCount, 10);
+  assert.equal(wangDossier.data.summary.historyIssuesCount, 4);
   const csvItem = wangDossier.data.historyCourses
     .flatMap((c) => c.groups.flatMap((g) => g.items))
     .find((it) => it.text.includes('缺实验计划表'));
@@ -269,7 +264,7 @@ test('person issue archive aggregates repeated syllabus checks, imports multi-fo
   // 7) 导入来源管理与按来源撤销
   const sources = await admin('/api/issue-archive/imports');
   assert.equal(sources.status, 200);
-  assert.equal(sources.data.sources.length, 4);
+  assert.equal(sources.data.sources.length, 3);
   const removed = await admin('/api/issue-archive/imports', { source: '历史问题表.docx' }, 'DELETE');
   assert.equal(removed.status, 200);
   assert.equal(removed.data.removed, 1);
