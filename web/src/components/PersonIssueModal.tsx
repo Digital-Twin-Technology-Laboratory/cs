@@ -186,8 +186,49 @@ export interface PersonIssueDossier {
 
 type NavEntry =
   | { id: string; kind: 'outline'; title: string; count: number; activeCount: number; checkCount: number; course: AggregatedOutlineCourse }
-  | { id: string; kind: 'history'; title: string; count: number; course: PersonHistoryCourse }
+  | { id: string; kind: 'history'; title: string; count: number; course: Pick<PersonHistoryCourse, 'courseName' | 'courseCode' | 'major'>; groups: HistoryGroupView[] }
   | { id: string; kind: 'material'; title: string; count: number; item: PersonMaterialCase };
+
+function groupHistoryItems(items: PersonHistoryItem[], matches = (_item: PersonHistoryItem) => true) {
+  const records = new Map<string, {
+    reviewer: string;
+    source: string;
+    sourceUrl: string;
+    position: string;
+    coTeachers: string;
+    materials: Map<string, PersonHistoryItem[]>;
+  }>();
+
+  for (const item of items) {
+    const { category, reviewer, source, sourceUrl, teachers } = item;
+    const suffix = ` · ${category}`;
+    const position = category && item.position.endsWith(suffix) ? item.position.slice(0, -suffix.length) : item.position;
+    const coTeachers = teachers.length > 1 ? teachers.map((t) => t.name || t.staffNo).join('、') : '';
+    const key = JSON.stringify([source, sourceUrl, position, reviewer, teachers]);
+    let record = records.get(key);
+    if (!record) {
+      record = { reviewer, source, sourceUrl, position, coTeachers, materials: new Map() };
+      records.set(key, record);
+    }
+    const material = category || item.nature || '其他问题';
+    const issues = record.materials.get(material) ?? [];
+    issues.push(item);
+    record.materials.set(material, issues);
+  }
+
+  let number = 0;
+  return [...records].flatMap(([key, { materials, ...meta }]) => {
+    const sections = [...materials].flatMap(([material, issues]) => {
+      const numbered = issues.map((item) => ({ item, number: ++number })).filter(({ item }) => matches(item));
+      return numbered.length ? [{ material, issues: numbered }] : [];
+    });
+    return sections.length ? [{ key, ...meta, sections }] : [];
+  });
+}
+
+type HistoryGroupView = Omit<PersonHistoryCourse['groups'][number], 'items'> & {
+  records: ReturnType<typeof groupHistoryItems>;
+};
 
 function formatPlainText(dossier: PersonIssueDossier): string {
   const lines: string[] = [];
@@ -206,7 +247,7 @@ function formatPlainText(dossier: PersonIssueDossier): string {
         const freq = issue.seqs.length > 1 ? `第${issue.seqs.join('、')}次` : `第${issue.seqs[0]}次`;
         lines.push(`  ${idx + 1}. [${issue.nature}] ${issue.title}（${freq} · ${status}）`);
         if (issue.locations.length) lines.push(`     位置：${issue.locations.join('；')}`);
-        lines.push(`     问题：${issue.problem}`);
+        if (issue.problem && issue.problem !== issue.title) lines.push(`     问题：${issue.problem}`);
         if (issue.advice) lines.push(`     建议：${issue.advice}`);
       });
     }
@@ -219,11 +260,18 @@ function formatPlainText(dossier: PersonIssueDossier): string {
       for (const g of c.groups) {
         const meta = [g.term, g.context, g.examType].filter(Boolean).join(' · ');
         if (meta) lines.push(`  [${meta}]`);
-        g.items.forEach((item, idx) => {
-          const prefix = [item.category, item.checkItem].filter(Boolean).join(' / ');
-          const body = item.points.length > 1 ? item.points.map((p, pi) => `(${pi + 1}) ${p}`).join('；') : item.points[0] || item.text;
-          lines.push(`  ${idx + 1}. ${prefix ? `【${prefix}】` : ''}${body}${item.reviewer ? `（检查人：${item.reviewer}）` : ''}`);
-        });
+        for (const record of groupHistoryItems(g.items)) {
+          const source = [record.source, record.position, record.reviewer && `检查人：${record.reviewer}`, record.coTeachers && `合授：${record.coTeachers}`].filter(Boolean).join(' · ');
+          if (source) lines.push(`  ${source}`);
+          for (const section of record.sections) {
+            lines.push(`  【${section.material}】`);
+            for (const { item, number } of section.issues) {
+              const body = item.points.length > 1 ? item.points.map((p, pi) => `(${pi + 1}) ${p}`).join('；') : item.points[0] || item.text;
+              const criterion = item.checkItem && item.checkItem !== body ? `${item.checkItem}：` : '';
+              lines.push(`    ${number}. ${criterion}${body}`);
+            }
+          }
+        }
       }
     }
   }
@@ -232,13 +280,16 @@ function formatPlainText(dossier: PersonIssueDossier): string {
     lines.push('\n三、全套材料检查');
     for (const m of dossier.materialCases) {
       lines.push(`\n《${m.title}》${[m.term, m.section, m.major].filter(Boolean).join(' · ')}`);
+      let number = 0;
       for (const mat of m.report.materials) {
         lines.push(`  [${mat.material}]`);
         for (const sec of mat.sections) {
-          sec.issues.forEach((it, idx) => {
-            lines.push(`    ${idx + 1}. [${sec.label}] ${it.title}：${it.detail}`);
+          if (!sec.issues.length) continue;
+          lines.push(`    ${sec.label}`);
+          for (const it of sec.issues) {
+            lines.push(`    ${++number}. ${it.title}${it.detail && it.detail !== it.title ? `：${it.detail}` : ''}`);
             if (it.action) lines.push(`       建议：${it.action}`);
-          });
+          }
         }
       }
     }
@@ -246,15 +297,6 @@ function formatPlainText(dossier: PersonIssueDossier): string {
 
   return lines.join('\n');
 }
-
-const categoryTone = (category: string): string => {
-  if (category.includes('大纲')) return 'blue';
-  if (category.includes('进度')) return 'cyan';
-  if (category.includes('细目') || category.includes('命题')) return 'purple';
-  if (category.includes('平时') || category.includes('实验')) return 'geekblue';
-  if (category.includes('试卷') || category.includes('成绩')) return 'volcano';
-  return 'default';
-};
 
 export default function PersonIssueModal({
   personKey,
@@ -319,23 +361,25 @@ export default function PersonIssueModal({
     }
 
     for (const h of data.historyCourses) {
+      let count = 0;
       const groups = h.groups
-        .map((g) => ({
-          ...g,
-          items: g.items.filter((it) => {
-            if (!q) return true;
-            return `${h.courseName} ${h.courseCode} ${g.term} ${g.context} ${it.text} ${it.category} ${it.checkItem} ${it.reviewer} ${it.source}`.toLowerCase().includes(q);
+        .map(({ items, ...group }) => ({
+          ...group,
+          records: groupHistoryItems(items, (it) => {
+            if (q && !`${h.courseName} ${h.courseCode} ${group.term} ${group.context} ${it.text} ${it.category} ${it.checkItem} ${it.reviewer} ${it.source}`.toLowerCase().includes(q)) return false;
+            count++;
+            return true;
           }),
         }))
-        .filter((g) => g.items.length > 0);
+        .filter((g) => g.records.length > 0);
       if (!groups.length) continue;
-      const totalCount = groups.reduce((s, g) => s + g.items.length, 0);
       entries.push({
         id: `history:${h.courseKey}`,
         kind: 'history',
         title: h.courseName,
-        count: totalCount,
-        course: { ...h, groups, totalCount },
+        count,
+        course: h,
+        groups,
       });
     }
 
@@ -399,6 +443,7 @@ export default function PersonIssueModal({
   const allExpanded = activeEntry?.kind === 'outline'
     && activeEntry.course.aggregatedIssues.length > 0
     && activeEntry.course.aggregatedIssues.every((i) => expandedKeys.has(i.key));
+  let materialIssueNumber = 0;
 
   return (
     <Modal
@@ -409,6 +454,7 @@ export default function PersonIssueModal({
       centered
       destroyOnHidden
       className="dossier-modal"
+      rootClassName="dossier-modal-root"
       styles={{ body: { padding: 0, overflow: 'hidden' } }}
     >
       {loading && (
@@ -652,7 +698,7 @@ export default function PersonIssueModal({
 
                               {expanded && (
                                 <div className="dossier-row-detail">
-                                  <p className="dossier-detail-prose">{issue.problem}</p>
+                                  {issue.problem && issue.problem !== issue.title && <p className="dossier-detail-prose">{issue.problem}</p>}
                                   {issue.advice && (
                                     <div className="dossier-detail-advice">
                                       <span className="advice-tag">建议</span>
@@ -740,56 +786,55 @@ export default function PersonIssueModal({
                           {activeEntry.course.courseCode && <Tag bordered={false}>{activeEntry.course.courseCode}</Tag>}
                           {activeEntry.course.major && <Tag bordered={false}>{activeEntry.course.major}</Tag>}
                         </div>
-                        <div className="dossier-pane-meta">历史导入 · 共 {activeEntry.course.totalCount} 条</div>
+                        <div className="dossier-pane-meta">历史导入 · 共 {activeEntry.count} 条</div>
                       </div>
                     </div>
 
                     <div className="dossier-history-clean">
-                      {activeEntry.course.groups.map((group) => (
+                      {activeEntry.groups.map((group) => (
                         <div key={group.groupKey} className="dossier-history-block">
                           {(group.term || group.context || group.examType) && (
                             <div className="dossier-history-block-head">
                               {[group.term, group.context, group.examType].filter(Boolean).join(' · ')}
                             </div>
                           )}
-                          <div className="dossier-clean-list">
-                            {group.items.map((item, idx) => (
-                              <div key={item.id} className="dossier-history-row">
-                                <div className="dossier-history-row-top">
-                                  <span className="dossier-row-num">{String(idx + 1).padStart(2, '0')}</span>
-                                  {(item.category || item.nature) && (
-                                    <Tag color={categoryTone(item.category || item.nature)} bordered={false}>
-                                      {item.category || item.nature}
-                                    </Tag>
-                                  )}
-                                  {item.checkItem && <span className="dossier-check-criterion">{item.checkItem}</span>}
-                                  {item.reviewer && <span className="muted small" style={{ marginLeft: 'auto' }}>检查人：{item.reviewer}</span>}
-                                </div>
-                                <div className="dossier-history-row-body">
-                                  {item.points.length > 1 ? (
-                                    <ol className="dossier-numbered-points">
-                                      {item.points.map((pt, pi) => <li key={pi}>{pt}</li>)}
-                                    </ol>
-                                  ) : (
-                                    <div className="dossier-detail-prose">{item.points[0] || item.text}</div>
-                                  )}
-                                </div>
-                                <div className="dossier-history-row-foot">
-                                  {item.sourceUrl ? (
-                                    <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">
-                                      <LinkOutlined /> {item.source}
+                          {group.records.map((record) => (
+                            <div key={record.key} className="dossier-history-record">
+                              {(record.source || record.sourceUrl || record.position || record.reviewer || record.coTeachers) && (
+                                <div className="dossier-history-meta">
+                                  {record.sourceUrl ? (
+                                    <a href={record.sourceUrl} target="_blank" rel="noopener noreferrer">
+                                      <LinkOutlined /> {record.source || '查看来源'}
                                     </a>
-                                  ) : (
-                                    <span>{item.source}</span>
-                                  )}
-                                  {item.position && <span>{item.position}</span>}
-                                  {item.teachers.length > 1 && (
-                                    <span>合授：{item.teachers.map((t) => t.name || t.staffNo).join('、')}</span>
-                                  )}
+                                  ) : record.source && <span>{record.source}</span>}
+                                  {record.position && <span>{record.position}</span>}
+                                  {record.reviewer && <span>检查人：{record.reviewer}</span>}
+                                  {record.coTeachers && <span>合授：{record.coTeachers}</span>}
                                 </div>
-                              </div>
-                            ))}
-                          </div>
+                              )}
+                              {record.sections.map((section) => (
+                                <section key={section.material} className="dossier-history-section">
+                                  <h4 className="dossier-material-title">{section.material}</h4>
+                                  <ol className="dossier-issue-list">
+                                    {section.issues.map(({ item, number }) => (
+                                      <li key={item.id} value={number} className="dossier-history-row">
+                                        {item.checkItem && item.checkItem !== (item.points[0] || item.text) && (
+                                          <div className="dossier-row-title">{item.checkItem}</div>
+                                        )}
+                                        {item.points.length > 1 ? (
+                                          <ol className="dossier-numbered-points">
+                                            {item.points.map((pt, pi) => <li key={pi}>{pt}</li>)}
+                                          </ol>
+                                        ) : (
+                                          <div className="dossier-detail-prose">{item.points[0] || item.text}</div>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ol>
+                                </section>
+                              ))}
+                            </div>
+                          ))}
                         </div>
                       ))}
                     </div>
@@ -815,25 +860,27 @@ export default function PersonIssueModal({
                     <div className="dossier-history-clean">
                       {activeEntry.item.report.materials.map((mat) => (
                         <div key={mat.material} className="dossier-history-block">
-                          <div className="dossier-history-block-head">{mat.material}</div>
-                          <div className="dossier-clean-list">
-                            {mat.sections.flatMap((sec) => sec.issues.map((it, ii) => (
-                              <div key={`${sec.label}-${ii}`} className="dossier-history-row">
-                                <div className="dossier-history-row-top">
-                                  <Tag color={sec.label === '重大及明确问题' ? 'error' : 'blue'} bordered={false}>{sec.label}</Tag>
-                                  <strong>{it.title}</strong>
-                                </div>
-                                {it.locations.length > 0 && <div className="dossier-row-loc">{it.locations.join('；')}</div>}
-                                {it.detail !== it.title && <p className="dossier-detail-prose">{it.detail}</p>}
-                                {it.action && (
-                                  <div className="dossier-detail-advice">
-                                    <span className="advice-tag">建议</span>
-                                    <span>{it.action}</span>
-                                  </div>
-                                )}
-                              </div>
-                            )))}
-                          </div>
+                          <h4 className="dossier-material-title">{mat.material}</h4>
+                          {mat.sections.filter((sec) => sec.issues.length > 0).map((sec) => (
+                            <section key={sec.label} className="dossier-history-section">
+                              <h5 className="dossier-section-label">{sec.label}</h5>
+                              <ol className="dossier-issue-list">
+                                {sec.issues.map((it, ii) => (
+                                  <li key={ii} value={++materialIssueNumber} className="dossier-history-row">
+                                    <div className="dossier-row-title">{it.title}</div>
+                                    {it.locations.length > 0 && <div className="dossier-row-loc">{it.locations.join('；')}</div>}
+                                    {it.detail && it.detail !== it.title && <p className="dossier-detail-prose">{it.detail}</p>}
+                                    {it.action && (
+                                      <div className="dossier-detail-advice">
+                                        <span className="advice-tag">建议</span>
+                                        <span>{it.action}</span>
+                                      </div>
+                                    )}
+                                  </li>
+                                ))}
+                              </ol>
+                            </section>
+                          ))}
                         </div>
                       ))}
                     </div>
