@@ -21,6 +21,7 @@ import { getOutlineRows, groupOutlinePeople, matchesOutline, supervisesOutlineSu
 import { PLAN_MAJORS as majors } from '../services/planIdentification.js';
 import { identifyCourse } from '../services/courseIdentification.js';
 import { AI_INTRODUCTION_SYLLABUS, ROOT_DIR, SYLLABUS_TEMPLATE } from '../config.js';
+import { replyToCheckChat } from './checkChat.js';
 
 export const userRouter = Router();
 userRouter.use(requireAuth);
@@ -553,6 +554,22 @@ userRouter.get('/submissions/:id/report.txt', (req, res) => {
   const input = reportInput(s);
   if (!input) return res.status(400).json({ error: '检查尚未完成' });
   res.json({ text: reportText(input) });
+});
+
+userRouter.post('/submissions/:id/chat', async (req, res) => {
+  const s = getOwnSub(req, res);
+  if (!s) return;
+  const report = reportInput(s);
+  if (!report) return res.status(409).json({ error: '检查尚未完成，暂无结果可供提问' });
+  const checklist = s.checklist_version_id ? loadChecklist(s.checklist_version_id) : null;
+  await replyToCheckChat(req, res, {
+    type: '大纲专项检查',
+    report: reportText({ ...report, verdictEdit: null }),
+    verdictEdited: !!report.verdictEdit,
+    summary: report.result.summary,
+    checklist: checklist && { name: checklist.name, rules: checklist.rules, items: checklist.items.map(({ code, title, content }) => ({ code, title, content })) },
+    itemResults: report.result.itemResults,
+  });
 });
 
 /** 检查失败（接口错误、输出格式错误等）后重新检查；已完成的检查结果只读，不覆盖 */

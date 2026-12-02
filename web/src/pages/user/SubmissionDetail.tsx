@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useAuth } from '../../auth';
+import CheckChat from '../../components/CheckChat';
 import ResultView, { SubmissionMeta } from '../../components/ResultView';
 import SubmissionCourseEditor from '../../components/SubmissionCourseEditor';
 import TeacherIssueHistory from '../../components/TeacherIssueHistory';
@@ -161,6 +162,9 @@ export default function SubmissionDetail() {
         )}
         {s.status === 'done' && s.result && data.checklist && <ResultView sub={s} items={data.checklist.items} sections={data.sections} />}
       </Space>
+      {s.status === 'done' && s.result && s.id === Number(id) && (
+        <CheckChat key={s.id} url={`/api/submissions/${s.id}/chat`} scope={`《${s.course.name}》第 ${s.seq} 次检查`} />
+      )}
       {canViewHistory && <Drawer className="no-print" title="对照该上传人的历史大纲检查" open={historyOpen} mask={false}
         onClose={() => setHistoryOpen(false)} size="min(560px, 100vw)" destroyOnHidden>
         {historyOpen && <TeacherIssueHistory key={s.id} teacherId={s.user_id} beforeId={s.id} />}

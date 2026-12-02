@@ -122,6 +122,7 @@ test('six grade images produce localized provisional differences and explicit co
 test('course and college material checks preserve scope, quantified differences, reports and quota', { timeout: 45000 }, async (t) => {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'cs-material-tests-'));
   const modelRequests = [];
+  const chatRequests = [];
   const visionRequests = [];
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFMcAAAAASUVORK5CYII=', 'base64');
   const visionRow = '数据库系统的基本原理 | 2 | 2 | 4';
@@ -173,6 +174,12 @@ test('course and college material checks preserve scope, quantified differences,
       return;
     }
     const input = JSON.parse(payload.messages[1].content);
+    if (input.context?.type === '全套材料检查') {
+      chatRequests.push(input);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: '请核对材料中的考核比例。' }, finish_reason: 'stop' }] }));
+      return;
+    }
     modelRequests.push(input);
     const items = input.issues ? input.issues.map((issue) => ({
       id: issue.id, status: '未发现问题', detail: '本次表格已明确考核比例。',
@@ -339,6 +346,14 @@ test('course and college material checks preserve scope, quantified differences,
   assert.equal(corrected.result.rules.find((r) => r.code === 'C032').status, '需核实');
   assert.equal(corrected.result.verdict, 'partial');
   assert.deepEqual((await teacher(`${course}/runs/${second.id}`)).data.result, second.result);
+  const question = { question: '本次结论是什么？' };
+  const chat = await teacher(`${course}/runs/${second.id}/chat`, question);
+  assert.deepEqual(chat, { status: 200, data: { reply: '请核对材料中的考核比例。' } });
+  assert.equal(chatRequests.at(-1).context.verdict, '需整改');
+  assert.match(JSON.stringify(chatRequests.at(-1).context.report), /30% 与 40%/);
+  assert.doesNotMatch(JSON.stringify(chatRequests.at(-1).context), /202600101|隐私样例|recordRecalc/);
+  assert.equal((await teacher(`${course}/runs/${corrected.id}/chat`, question)).status, 200);
+  assert.match(chatRequests.at(-1).context.verdict, /待补或待核/);
 
   const mixedRow = await teacher(base, { ...scope, section: '2班', teaching: 'mixed', flags: ['separateLab'] });
   const mixed = `${base}/${mixedRow.data.id}`;
@@ -362,6 +377,7 @@ test('course and college material checks preserve scope, quantified differences,
   assert.equal((await teacher(college, undefined, 'DELETE')).status, 404);
   assert.equal((await teacher(`${college}/files/${privateId}/original`)).status, 404);
   assert.equal((await teacher(`${college}/runs/${review.id}/report.docx`)).status, 404);
+  assert.equal((await teacher(`${college}/runs/${review.id}/chat`, question)).status, 404);
   assert.ok(modelRequests.length > 0);
   assert.doesNotMatch(JSON.stringify(modelRequests), /隐私样例|20260010[12]|正式成绩\.docx/);
   const list = (await teacher(base)).data;

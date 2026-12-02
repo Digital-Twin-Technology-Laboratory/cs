@@ -32,6 +32,7 @@ import {
   previewHistory,
 } from '../services/materialHistory.js';
 import { TencentSheetError } from '../services/tencentSheet.js';
+import { replyToCheckChat } from './checkChat.js';
 
 export const materialsRouter = Router();
 materialsRouter.use(requireAuth);
@@ -524,6 +525,26 @@ function resultForUser(run: MaterialRunRow, user: PublicUser) {
   if (run.user_id !== user.id && !canManageHistory(user)) delete result.history;
   return result;
 }
+
+materialsRouter.post('/:caseId/runs/:runId/chat', async (req, res) => {
+  const entry = findCase(req, res);
+  if (!entry) return;
+  const run = findRun(entry.row.id, req, res);
+  if (!run) return;
+  if (run.status !== 'done' || !run.result_json) return res.status(409).json({ error: '检查尚未完成，暂无结果可供提问' });
+
+  const result = resultForUser(run, req.user!);
+  const { scope } = JSON.parse(run.snapshot_json) as RunSnapshot;
+  const { materials, missing, toVerify, grade } = materialIssueReport(result);
+  await replyToCheckChat(req, res, {
+    type: '全套材料检查',
+    scope,
+    version: run.version,
+    verdict: results[result.verdict],
+    rules: result.rules.map(({ code, title, materials, status }) => ({ code, title, materials, status })),
+    report: { materials, missing, toVerify, grade: grade && { summary: grade.summary, comparisons: grade.comparisons } },
+  });
+});
 
 materialsRouter.get('/:caseId/runs/:runId/report.docx', async (req, res) => {
   const entry = findCase(req, res);

@@ -44,6 +44,10 @@ test('account activation, daily check quota and checklist download', { timeout: 
       res.writeHead(503).end(JSON.stringify({ error: { message: 'Simulated provider failure' } }));
       return;
     }
+    if (request.messages[0].content.startsWith('你是教学材料检查助手。')) {
+      res.end(JSON.stringify({ choices: [{ message: { content: '请先核对考核权重。' }, finish_reason: 'stop' }] }));
+      return;
+    }
     const items = database.prepare('SELECT code FROM checklist_items WHERE version_id = (SELECT id FROM checklist_versions WHERE is_active = 1 ORDER BY id DESC LIMIT 1)').all();
     const result = { summary: 'Test result', itemResults: items.map(({ code }) => ({ code, result: '未发现问题', note: '' })), issues: [], toVerify: [] };
     res.end(JSON.stringify({ model: request.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(result) } }] }));
@@ -343,7 +347,7 @@ test('account activation, daily check quota and checklist download', { timeout: 
     assert.equal((await admin('/api/admin/ai/profiles')).data.profiles.length, 1);
   });
 
-  await t.test('check result downloads use the reference paragraph layout and A/B numbering', async () => {
+  await t.test('check result downloads and chat use the same current result and A/B numbering', async () => {
     const courseId = seedCourse(teacherId);
     const id = seedSubmission(courseId, teacherId, 'done', today.now, 'failed');
     const issue = { nature: '明确问题', itemCodes: ['C01'], title: '考核权重不符', location: '第六部分', problem: '分项合计为90%。', advice: '核对并修正为100%。\n保留成绩依据。', evidence: 'Do not export this quote' };
@@ -364,6 +368,24 @@ test('account activation, daily check quota and checklist download', { timeout: 
     assert.match(converted.value, /<h1>一 明确问题及重大问题<\/h1>/);
     assert.match(converted.value, /<h2>A01 考核权重不符<\/h2>/);
     assert.equal((await client()(`/api/submissions/${id}/report.docx`)).status, 401);
+
+    const chat = `/api/submissions/${id}/chat`;
+    const body = { question: '主要问题是什么？' };
+    const other = client();
+    assert.equal((await other('/api/auth/login', { username: 'teacher005', password: 'reset-changed12345' })).status, 200);
+    assert.equal((await client()(chat, body)).status, 401);
+    assert.equal((await other(chat, body)).status, 404);
+    assert.equal((await teacher(chat, { question: '  ' })).status, 400);
+    const first = await teacher(chat, body);
+    assert.equal(first.status, 200);
+    assert.equal(first.data.reply, '请先核对考核权重。');
+    const history = [{ ...body, reply: first.data.reply }];
+    assert.equal((await teacher(chat, { question: '具体怎么改？', history })).status, 200);
+    const payload = JSON.parse(aiRequests.at(-1).messages[1].content);
+    assert.equal(payload.context.report, text);
+    assert.ok(payload.context.checklist.items.some(({ code, content }) => code === 'C01' && content));
+    assert.deepEqual(payload.history, history);
+    assert.doesNotMatch(JSON.stringify(payload.context), /Seed syllabus content/);
   });
 
   await t.test('teachers can preview and download the original syllabus template; login is required', async () => {

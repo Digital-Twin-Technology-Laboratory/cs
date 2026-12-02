@@ -33,6 +33,7 @@ import {
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, download } from '../../api';
 import { useAuth } from '../../auth';
+import CheckChat from '../../components/CheckChat';
 import ResponsiveTable from '../../components/ResponsiveTable';
 import { courseLabel, HistoryImport, HistorySearch, type HistoryCourse, type HistoryIssue } from './MaterialHistory';
 
@@ -1032,6 +1033,9 @@ function CaseDetail({ id }: { id: string }) {
       />
     </Card>
 
+    {selected?.status === 'done' && (
+      <CheckChat key={selected.id} url={`${url}/runs/${selected.id}/chat`} scope={`《${scope.title}》检查 #${selected.id}`} />
+    )}
     {editing && <CaseEditor entry={entry} onClose={() => setEditing(false)} onSaved={() => {
       setEditing(false);
       void fetchCase().catch((e) => message.error(e.message));
